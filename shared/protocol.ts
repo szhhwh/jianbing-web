@@ -34,6 +34,25 @@ export interface RoomSettings {
   createdAt: number;
 }
 
+export type BoardInfo = {
+  id: string;
+  name: string;
+  lineCount: number;
+  createdAt: number | null;
+  savedAt: number | null;
+};
+
+export interface RoomBoards {
+  boards: BoardInfo[];
+  activeBoardId: string;
+}
+
+export const FIRST_ROOM_BOARD = { id: "default", name: "棋盘 1" } as const;
+
+export function sortBoards(boards: BoardInfo[]): BoardInfo[] {
+  return [...boards].sort((a, b) => (b.savedAt ?? b.createdAt ?? 0) - (a.savedAt ?? a.createdAt ?? 0));
+}
+
 export type Op =
   | { kind: "place"; text: string; o: Orientation; x: number; y: number }
   /** 移动 / 旋转 / 改字（text 可选，不传表示文字不变） */
@@ -108,6 +127,7 @@ export type ServerMsg =
       seq: number;
       lines: Line[];
       room: RoomSettings;
+      boardState: RoomBoards;
       members: Member[];
       online: string[];
       me: { userId: string; role: Role };
@@ -118,6 +138,7 @@ export type ServerMsg =
   | { t: "presence"; userId: string; p: Presence | null }
   | { t: "online"; online: string[] }
   | { t: "room"; room: RoomSettings }
+  | { t: "boards"; boardState: RoomBoards }
   | { t: "members"; members: Member[] }
   | { t: "closed"; reason: "deleted" | "kicked" | "not_member" }
   | { t: "pong" };
@@ -129,12 +150,14 @@ export const REJECT_TEXT: Record<Exclude<RejectReason, LineReason>, string> = {
   FORBIDDEN: "没有权限修改这句诗",
   LOCKED: "房间已被房主锁定",
   RATE_LIMIT: "操作太快了，请稍候",
-  ROOM_FULL: "房间诗句数量已达上限",
+  ROOM_FULL: "棋盘诗句数量已达上限",
   BAD_STATE: "当前状态下不能这样操作",
 };
 
 export const LIMITS = {
-  maxLinesPerRoom: 5000,
+  maxLinesPerBoard: 5000,
+  maxBoardsPerRoom: 50,
+  boardNameMax: 24,
   maxMembersPerRoom: 50,
   maxOwnedRooms: 50,
   roomNameMax: 24,

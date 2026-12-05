@@ -13,8 +13,11 @@ import {
 } from "../shared/rules";
 import {
   ClientMsgSchema,
+  FIRST_ROOM_BOARD,
   LIMITS,
   REJECT_TEXT,
+  sortBoards,
+  type BoardInfo,
   type Line,
   type Member,
   type Op,
@@ -23,6 +26,7 @@ import {
   type RejectReason,
   type Role,
   type RoomSettings,
+  type RoomBoards,
   type ServerMsg,
 } from "../shared/protocol";
 import { randomId } from "./util";
@@ -30,6 +34,7 @@ import { randomId } from "./util";
 interface Attachment {
   userId: string;
   username: string;
+  boardId?: string;
 }
 
 type LineRow = {
@@ -45,7 +50,7 @@ type LineRow = {
   deleted: number;
 };
 
-const SCHEMA_VERSION = 1;
+const SCHEMA_VERSION = 3;
 const SYNC_DELAY_MS = 30_000;
 const SNAPSHOT_GAP = 1000;
 const MAX_MSG_BYTES = 4096;
@@ -85,6 +90,7 @@ export class RoomDO extends DurableObject<Env> {
   private room: RoomSettings | null = null;
   private members = new Map<string, Member>();
   private seq = 0;
+  private activeBoardId: string = FIRST_ROOM_BOARD.id;
   private deletedAt: number | null = null;
   private purgeAt: number | null = null;
   private buckets = new Map<string, { tokens: number; at: number }>();
@@ -105,20 +111,36 @@ export class RoomDO extends DurableObject<Env> {
   private migrate() {
     this.sql.exec(`CREATE TABLE IF NOT EXISTS meta (key TEXT PRIMARY KEY, value TEXT NOT NULL)`);
     const cur = this.getMeta<number>("schema_version") ?? 0;
-    if (cur < 1) {
-      this.sql.exec(`
-        CREATE TABLE IF NOT EXISTS members (
-          user_id TEXT PRIMARY KEY, username TEXT NOT NULL, role TEXT NOT NULL, joined_at INTEGER NOT NULL);
-        CREATE TABLE IF NOT EXISTS lines (
-          id TEXT PRIMARY KEY, text TEXT NOT NULL, o TEXT NOT NULL, x INTEGER NOT NULL, y INTEGER NOT NULL,
-          author_id TEXT NOT NULL, version INTEGER NOT NULL, created_at INTEGER NOT NULL,
-          updated_at INTEGER NOT NULL, deleted INTEGER NOT NULL DEFAULT 0);
-        CREATE TABLE IF NOT EXISTS ops (
-          seq INTEGER PRIMARY KEY AUTOINCREMENT, op_id TEXT NOT NULL UNIQUE, user_id TEXT NOT NULL,
-          kind TEXT NOT NULL, line_json TEXT NOT NULL, ts INTEGER NOT NULL);
-      `);
-    }
-    if (cur < SCHEMA_VERSION) this.setMeta("schema_version", SCHEMA_VERSION);
+    if (cur >= SCHEMA_VERSION) return;
+    this.ctx.storage.transactionSync(() => {
+      if (cur < 1) {
+        this.sql.exec(`
+          CREATE TABLE IF NOT EXISTS members (
+            user_id TEXT PRIMARY KEY, username TEXT NOT NULL, role TEXT NOT NULL, joined_at INTEGER NOT NULL);
+          CREATE TABLE IF NOT EXISTS lines (
+            id TEXT PRIMARY KEY, text TEXT NOT NULL, o TEXT NOT NULL, x INTEGER NOT NULL, y INTEGER NOT NULL,
+            author_id TEXT NOT NULL, version INTEGER NOT NULL, created_at INTEGER NOT NULL,
+            updated_at INTEGER NOT NULL, deleted INTEGER NOT NULL DEFAULT 0);
+          CREATE TABLE IF NOT EXISTS ops (
+            seq INTEGER PRIMARY KEY AUTOINCREMENT, op_id TEXT NOT NULL UNIQUE, user_id TEXT NOT NULL,
+            kind TEXT NOT NULL, line_json TEXT NOT NULL, ts INTEGER NOT NULL);
+        `);
+      }
+      if (cur < 2) {
+        this.sql.exec(`CREATE TABLE boards (id TEXT PRIMARY KEY, name TEXT NOT NULL);
+          ALTER TABLE lines ADD COLUMN board_id TEXT NOT NULL DEFAULT '${FIRST_ROOM_BOARD.id}';
+          ALTER TABLE ops ADD COLUMN board_id TEXT NOT NULL DEFAULT '${FIRST_ROOM_BOARD.id}';
+          CREATE INDEX lines_board ON lines (board_id, deleted);
+          CREATE INDEX ops_board ON ops (board_id, seq);`);
+        this.sql.exec(`INSERT INTO boards (id, name) VALUES (?, ?)`, FIRST_ROOM_BOARD.id, FIRST_ROOM_BOARD.name);
+      }
+      if (cur < 3) {
+        this.sql.exec(`ALTER TABLE boards ADD COLUMN created_at INTEGER`);
+        const room = this.getMeta<RoomSettings>("room");
+        if (room) this.sql.exec(`UPDATE boards SET created_at = ? WHERE id = ?`, room.createdAt, FIRST_ROOM_BOARD.id);
+      }
+      this.setMeta("schema_version", SCHEMA_VERSION);
+    });
   }
 
   private getMeta<T>(key: string): T | null {
@@ -149,18 +171,23 @@ export class RoomDO extends DurableObject<Env> {
         joinedAt: r.joined_at,
       });
     }
+    this.loadBoard(this.getMeta<string>("active_board_id") ?? FIRST_ROOM_BOARD.id);
+    this.seq = this.sql.exec<{ seq: number }>(`SELECT seq FROM sqlite_sequence WHERE name = 'ops'`).toArray()[0]?.seq ?? 0;
+  }
+
+  private loadBoard(boardId: string) {
+    this.activeBoardId = boardId;
     this.lines.clear();
-    for (const r of this.sql.exec<LineRow>(`SELECT * FROM lines WHERE deleted = 0`)) {
+    for (const r of this.sql.exec<LineRow>(`SELECT * FROM lines WHERE board_id = ? AND deleted = 0`, boardId)) {
       this.lines.set(r.id, rowToLine(r));
     }
     this.grid = buildGrid(this.lines.values());
-    this.seq = this.sql.exec<{ s: number | null }>(`SELECT MAX(seq) AS s FROM ops`).one().s ?? 0;
   }
 
   private saveLine(line: Line) {
     this.sql.exec(
-      `INSERT INTO lines (id, text, o, x, y, author_id, version, created_at, updated_at, deleted)
-       VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+      `INSERT INTO lines (id, text, o, x, y, author_id, version, created_at, updated_at, deleted, board_id)
+       VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
        ON CONFLICT(id) DO UPDATE SET text = excluded.text, o = excluded.o, x = excluded.x, y = excluded.y,
          version = excluded.version, updated_at = excluded.updated_at, deleted = excluded.deleted`,
       line.id,
@@ -173,6 +200,7 @@ export class RoomDO extends DurableObject<Env> {
       line.createdAt,
       line.updatedAt,
       line.deleted ? 1 : 0,
+      this.activeBoardId,
     );
   }
 
@@ -194,6 +222,7 @@ export class RoomDO extends DurableObject<Env> {
     const now = Date.now();
     this.ctx.storage.transactionSync(() => {
       this.setMeta("room", room);
+      this.sql.exec(`UPDATE boards SET created_at = ? WHERE id = ?`, room.createdAt, FIRST_ROOM_BOARD.id);
       this.saveMember({ userId: owner.userId, username: owner.username, role: "owner", joinedAt: now });
     });
     this.load();
@@ -213,12 +242,22 @@ export class RoomDO extends DurableObject<Env> {
     return { ok: true, name: this.room!.name, memberCount: this.members.size };
   }
 
-  async info(userId: string): Promise<RoomResult<{ room: RoomSettings; role: Role; members: Member[] }>> {
+  private boardState(): RoomBoards {
+    const boards = this.sql.exec<BoardInfo>(`
+      SELECT b.id, b.name, b.created_at AS createdAt,
+        (SELECT count(*) FROM lines WHERE board_id = b.id AND deleted = 0) AS lineCount,
+        (SELECT ts FROM ops WHERE board_id = b.id ORDER BY seq DESC LIMIT 1) AS savedAt
+      FROM boards b ORDER BY b.rowid
+    `).toArray();
+    return { boards, activeBoardId: this.activeBoardId };
+  }
+
+  async info(userId: string): Promise<RoomResult<{ room: RoomSettings; role: Role; members: Member[]; boardState: RoomBoards }>> {
     const dead = this.ensureAlive();
     if (dead) return dead;
     const me = this.members.get(userId);
     if (!me) return { ok: false, error: "你不是该房间成员", status: 403 };
-    return { ok: true, room: this.room!, role: me.role, members: [...this.members.values()] };
+    return { ok: true, room: this.room!, role: me.role, members: [...this.members.values()], boardState: this.boardState() };
   }
 
   async join(userId: string, username: string, code: string): Promise<RoomResult<{ role: Role; memberCount: number }>> {
@@ -241,6 +280,73 @@ export class RoomDO extends DurableObject<Env> {
     if (dead) return dead;
     if (this.room!.ownerId !== userId) return { ok: false, error: "只有房主可以这样做", status: 403 };
     return null;
+  }
+
+  async createBoard(userId: string, name: string): Promise<RoomResult> {
+    const err = this.requireOwner(userId);
+    if (err) return err;
+    if (this.sql.exec<{ count: number }>(`SELECT count(*) AS count FROM boards`).one().count >= LIMITS.maxBoardsPerRoom) {
+      return { ok: false, error: "房间棋盘数量已达上限", status: 409 };
+    }
+    this.insertBoard(name);
+    this.broadcast({ t: "boards", boardState: this.boardState() });
+    await this.markDirty();
+    return { ok: true };
+  }
+
+  private insertBoard(name: string): string {
+    const id = randomId(12);
+    this.sql.exec(`INSERT INTO boards (id, name, created_at) VALUES (?, ?, ?)`, id, name, Date.now());
+    return id;
+  }
+
+  async renameBoard(userId: string, boardId: string, name: string): Promise<RoomResult> {
+    const err = this.requireOwner(userId);
+    if (err) return err;
+    const renamed = this.sql.exec(`UPDATE boards SET name = ? WHERE id = ? RETURNING id`, name, boardId);
+    if (!renamed.toArray().length) return { ok: false, error: "棋盘不存在", status: 404 };
+    this.broadcast({ t: "boards", boardState: this.boardState() });
+    return { ok: true };
+  }
+
+  async deleteBoard(userId: string, boardId: string): Promise<RoomResult> {
+    const err = this.requireOwner(userId);
+    if (err) return err;
+
+    const activeId = this.ctx.storage.transactionSync(() => {
+      const removed = this.sql.exec(`DELETE FROM boards WHERE id = ? RETURNING id`, boardId);
+      if (!removed.toArray().length) return null;
+      this.sql.exec(`DELETE FROM lines WHERE board_id = ?`, boardId);
+      this.sql.exec(`DELETE FROM ops WHERE board_id = ?`, boardId);
+      if (boardId !== this.activeBoardId) return this.activeBoardId;
+
+      const next = sortBoards(this.boardState().boards)[0]?.id ?? this.insertBoard(FIRST_ROOM_BOARD.name);
+      this.setMeta("active_board_id", next);
+      return next;
+    });
+    if (activeId === null) return { ok: false, error: "棋盘不存在", status: 404 };
+    if (activeId !== this.activeBoardId) {
+      this.loadBoard(activeId);
+      this.lastPresence.clear();
+    }
+    this.broadcast({ t: "boards", boardState: this.boardState() });
+    await this.markDirty();
+    return { ok: true };
+  }
+
+  async activateBoard(userId: string, boardId: string): Promise<RoomResult> {
+    const err = this.requireOwner(userId);
+    if (err) return err;
+    if (boardId === this.activeBoardId) return { ok: true };
+    if (!this.sql.exec(`SELECT id FROM boards WHERE id = ?`, boardId).toArray().length) {
+      return { ok: false, error: "棋盘不存在", status: 404 };
+    }
+    this.setMeta("active_board_id", boardId);
+    this.loadBoard(boardId);
+    this.lastPresence.clear();
+    this.broadcast({ t: "boards", boardState: this.boardState() });
+    await this.markDirty();
+    return { ok: true };
   }
 
   async updateSettings(
@@ -352,10 +458,11 @@ export class RoomDO extends DurableObject<Env> {
       return;
     }
     if (this.getMeta<boolean>("dirty")) {
+      const { line_count } = this.sql.exec<{ line_count: number }>(`SELECT COUNT(*) AS line_count FROM lines WHERE deleted = 0`).one();
       await this.env.DB.prepare(
         `UPDATE rooms SET line_count = ?, member_count = ?, last_active_at = ? WHERE id = ?`,
       )
-        .bind(this.lines.size, this.members.size, Date.now(), this.room.id)
+        .bind(line_count, this.members.size, Date.now(), this.room.id)
         .run();
       this.setMeta("dirty", false);
     }
@@ -368,10 +475,11 @@ export class RoomDO extends DurableObject<Env> {
     if (request.headers.get("Upgrade") !== "websocket") return new Response("Expected WebSocket", { status: 426 });
     const userId = request.headers.get("X-JB-User-Id") ?? "";
     const username = decodeURIComponent(request.headers.get("X-JB-Username") ?? "");
+    const boardId = new URL(request.url).searchParams.get("board") || FIRST_ROOM_BOARD.id;
     const pair = new WebSocketPair();
     const [client, server] = Object.values(pair);
     this.ctx.acceptWebSocket(server, [userId]);
-    server.serializeAttachment({ userId, username } satisfies Attachment);
+    server.serializeAttachment({ userId, username, boardId } satisfies Attachment);
 
     if (!this.room || this.deletedAt) {
       this.send(server, { t: "closed", reason: "deleted" });
@@ -418,6 +526,12 @@ export class RoomDO extends DurableObject<Env> {
       return;
     }
 
+    // 棋盘与连接绑定，切换期间和重连后的旧操作只能在原棋盘重发。
+    if (this.boardOf(ws) !== this.activeBoardId) {
+      this.send(ws, { t: "boards", boardState: this.boardState() });
+      return;
+    }
+
     switch (msg.t) {
       case "hello":
         return this.handleHello(ws, member, msg.lastSeq);
@@ -426,7 +540,7 @@ export class RoomDO extends DurableObject<Env> {
         const last = this.lastPresence.get(att.userId) ?? 0;
         if (now - last < 100) return;
         this.lastPresence.set(att.userId, now);
-        this.broadcast({ t: "presence", userId: att.userId, p: msg.p as Presence }, ws);
+        this.broadcast({ t: "presence", userId: att.userId, p: msg.p as Presence }, ws, this.activeBoardId);
         return;
       }
       case "op":
@@ -437,8 +551,9 @@ export class RoomDO extends DurableObject<Env> {
   async webSocketClose(ws: WebSocket) {
     const att = ws.deserializeAttachment() as Attachment | null;
     if (att && this.room) {
-      const stillOnline = this.ctx.getWebSockets(att.userId).some((s) => s !== ws);
-      if (!stillOnline) this.broadcast({ t: "presence", userId: att.userId, p: null }, ws);
+      const boardId = this.boardOf(ws);
+      const stillOnline = this.ctx.getWebSockets(att.userId).some((s) => s !== ws && this.boardOf(s) === boardId);
+      if (!stillOnline) this.broadcast({ t: "presence", userId: att.userId, p: null }, ws, boardId);
       this.broadcastOnline(ws);
     }
   }
@@ -455,10 +570,14 @@ export class RoomDO extends DurableObject<Env> {
     }
   }
 
-  private broadcast(msg: ServerMsg, except?: WebSocket) {
+  private boardOf(ws: WebSocket): string {
+    return (ws.deserializeAttachment() as Attachment | null)?.boardId ?? FIRST_ROOM_BOARD.id;
+  }
+
+  private broadcast(msg: ServerMsg, except?: WebSocket, boardId?: string) {
     const data = JSON.stringify(msg);
     for (const ws of this.ctx.getWebSockets()) {
-      if (ws === except) continue;
+      if (ws === except || (boardId && this.boardOf(ws) !== boardId)) continue;
       try {
         ws.send(data);
       } catch {
@@ -489,6 +608,7 @@ export class RoomDO extends DurableObject<Env> {
       seq: incremental ? lastSeq! : this.seq,
       lines: incremental ? [] : [...this.lines.values()],
       room: this.room!,
+      boardState: this.boardState(),
       members: [...this.members.values()],
       online: this.onlineUsers(),
       me: { userId: me.userId, role: me.role },
@@ -496,8 +616,8 @@ export class RoomDO extends DurableObject<Env> {
     if (!incremental) return;
     const events = this.sql
       .exec<{ seq: number; user_id: string; kind: string; line_json: string }>(
-        `SELECT seq, user_id, kind, line_json FROM ops WHERE seq > ? ORDER BY seq`,
-        lastSeq,
+        `SELECT seq, user_id, kind, line_json FROM ops WHERE board_id = ? AND seq > ? ORDER BY seq`,
+        this.activeBoardId, lastSeq,
       )
       .toArray()
       .map(
@@ -531,10 +651,11 @@ export class RoomDO extends DurableObject<Env> {
   private async handleOp(ws: WebSocket, member: Member, opId: string, op: Op) {
     // 幂等：重复的 opId 直接重发原结果
     const dup = this.sql
-      .exec<{ seq: number; line_json: string }>(`SELECT seq, line_json FROM ops WHERE op_id = ?`, opId)
+      .exec<{ seq: number; line_json: string; board_id: string }>(`SELECT seq, line_json, board_id FROM ops WHERE op_id = ?`, opId)
       .toArray()[0];
     if (dup) {
-      this.send(ws, { t: "ack", opId, seq: dup.seq, line: JSON.parse(dup.line_json) });
+      if (dup.board_id === this.activeBoardId) this.send(ws, { t: "ack", opId, seq: dup.seq, line: JSON.parse(dup.line_json) });
+      else this.send(ws, { t: "reject", opId, reason: "BAD_STATE", message: "操作属于另一块棋盘" });
       return;
     }
 
@@ -554,18 +675,18 @@ export class RoomDO extends DurableObject<Env> {
       return;
     }
 
-    const now = Date.now();
     let seq = 0;
     this.ctx.storage.transactionSync(() => {
       this.saveLine(line);
       seq = this.sql
         .exec<{ seq: number }>(
-          `INSERT INTO ops (op_id, user_id, kind, line_json, ts) VALUES (?, ?, ?, ?, ?) RETURNING seq`,
+          `INSERT INTO ops (op_id, user_id, kind, line_json, ts, board_id) VALUES (?, ?, ?, ?, ?, ?) RETURNING seq`,
           opId,
           member.userId,
           op.kind,
           JSON.stringify(line),
-          now,
+          line.updatedAt,
+          this.activeBoardId,
         )
         .one().seq;
     });
@@ -582,7 +703,7 @@ export class RoomDO extends DurableObject<Env> {
     this.seq = seq;
 
     this.send(ws, { t: "ack", opId, seq, line });
-    this.broadcast({ t: "ops", events: [{ seq, userId: member.userId, kind: op.kind, line }] }, ws);
+    this.broadcast({ t: "ops", events: [{ seq, userId: member.userId, kind: op.kind, line }] }, ws, this.activeBoardId);
     await this.markDirty();
   }
 
@@ -598,7 +719,7 @@ export class RoomDO extends DurableObject<Env> {
       case "place": {
         const norm = normalizeText(op.text);
         if (!norm.ok) throw new Rejection("INVALID_TEXT", norm.error);
-        if (this.lines.size >= LIMITS.maxLinesPerRoom) throw new Rejection("ROOM_FULL");
+        if (this.lines.size >= LIMITS.maxLinesPerBoard) throw new Rejection("ROOM_FULL");
         const geom = { text: norm.text, o: op.o, x: op.x, y: op.y };
         check(geom);
         return {
@@ -637,12 +758,12 @@ export class RoomDO extends DurableObject<Env> {
       }
       case "restore": {
         if (this.lines.has(op.lineId)) throw new Rejection("BAD_STATE", "这句诗没有被删除");
-        const row = this.sql.exec<LineRow>(`SELECT * FROM lines WHERE id = ?`, op.lineId).toArray()[0];
+        const row = this.sql.exec<LineRow>(`SELECT * FROM lines WHERE id = ? AND board_id = ?`, op.lineId, this.activeBoardId).toArray()[0];
         if (!row) throw new Rejection("NOT_FOUND");
         const cur = rowToLine(row);
         if (!this.canEdit(member, cur)) throw new Rejection("FORBIDDEN");
         if (cur.version !== op.baseVersion) throw new Rejection("VERSION_STALE");
-        if (this.lines.size >= LIMITS.maxLinesPerRoom) throw new Rejection("ROOM_FULL");
+        if (this.lines.size >= LIMITS.maxLinesPerBoard) throw new Rejection("ROOM_FULL");
         check(cur);
         return { ...cur, deleted: false, version: cur.version + 1, updatedAt: now };
       }

@@ -299,10 +299,10 @@ function toSummary(r: RoomRow, meId: string): RoomSummary {
   };
 }
 
-function validRoomName(name: string): string | null {
+function validName(name: string, max: number): string | null {
   const n = name.normalize("NFC").trim();
   if (!n) return null;
-  if (Array.from(n).length > LIMITS.roomNameMax) return null;
+  if (Array.from(n).length > max) return null;
   return n;
 }
 
@@ -333,7 +333,7 @@ app.get("/api/rooms", requireUser, async (c) => {
 app.post("/api/rooms", requireUser, async (c) => {
   const me = c.get("user");
   const body = await readJson(c);
-  const name = validRoomName(str(body.name));
+  const name = validName(str(body.name), LIMITS.roomNameMax);
   if (!name) return c.json({ error: `房间名为 1–${LIMITS.roomNameMax} 个字` }, 400);
   const count = await c.env.DB.prepare(`SELECT COUNT(*) AS n FROM rooms WHERE owner_id = ? AND deleted_at IS NULL`)
     .bind(me.id)
@@ -405,7 +405,45 @@ app.get("/api/rooms/:id", requireUser, async (c) => {
   if (!ROOM_ID_RE.test(id)) return c.json({ error: "房间不存在" }, 404);
   const r = await roomStub(c.env, id).info(c.get("user").id);
   if (!r.ok) return c.json({ error: r.error }, r.status as 403);
-  return c.json({ room: r.room, role: r.role, members: r.members });
+  return c.json({ room: r.room, role: r.role, members: r.members, boardState: r.boardState });
+});
+
+app.post("/api/rooms/:id/boards", requireUser, async (c) => {
+  const id = c.req.param("id") ?? "";
+  if (!ROOM_ID_RE.test(id)) return c.json({ error: "房间不存在" }, 404);
+  const body = await readJson(c);
+  const name = validName(str(body.name), LIMITS.boardNameMax);
+  if (!name) return c.json({ error: `棋盘名称为 1–${LIMITS.boardNameMax} 个字` }, 400);
+  const r = await roomStub(c.env, id).createBoard(c.get("user").id, name);
+  if (!r.ok) return c.json({ error: r.error }, r.status as 403);
+  return c.json({ ok: true }, 201);
+});
+
+app.patch("/api/rooms/:id/boards/:boardId", requireUser, async (c) => {
+  const id = c.req.param("id") ?? "";
+  if (!ROOM_ID_RE.test(id)) return c.json({ error: "房间不存在" }, 404);
+  const body = await readJson(c);
+  const name = validName(str(body.name), LIMITS.boardNameMax);
+  if (!name) return c.json({ error: `棋盘名称为 1–${LIMITS.boardNameMax} 个字` }, 400);
+  const r = await roomStub(c.env, id).renameBoard(c.get("user").id, c.req.param("boardId") ?? "", name);
+  if (!r.ok) return c.json({ error: r.error }, r.status as 403);
+  return c.json({ ok: true });
+});
+
+app.delete("/api/rooms/:id/boards/:boardId", requireUser, async (c) => {
+  const id = c.req.param("id") ?? "";
+  if (!ROOM_ID_RE.test(id)) return c.json({ error: "房间不存在" }, 404);
+  const r = await roomStub(c.env, id).deleteBoard(c.get("user").id, c.req.param("boardId") ?? "");
+  if (!r.ok) return c.json({ error: r.error }, r.status as 403);
+  return c.json({ ok: true });
+});
+
+app.post("/api/rooms/:id/boards/:boardId/activate", requireUser, async (c) => {
+  const id = c.req.param("id") ?? "";
+  if (!ROOM_ID_RE.test(id)) return c.json({ error: "房间不存在" }, 404);
+  const r = await roomStub(c.env, id).activateBoard(c.get("user").id, c.req.param("boardId") ?? "");
+  if (!r.ok) return c.json({ error: r.error }, r.status as 403);
+  return c.json({ ok: true });
 });
 
 app.patch("/api/rooms/:id", requireUser, async (c) => {
@@ -414,7 +452,7 @@ app.patch("/api/rooms/:id", requireUser, async (c) => {
   const body = await readJson(c);
   const patch: { name?: string; locked?: boolean; allowEditOthers?: boolean } = {};
   if (body.name !== undefined) {
-    const name = validRoomName(str(body.name));
+    const name = validName(str(body.name), LIMITS.roomNameMax);
     if (!name) return c.json({ error: `房间名为 1–${LIMITS.roomNameMax} 个字` }, 400);
     patch.name = name;
   }

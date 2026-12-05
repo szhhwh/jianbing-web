@@ -1,6 +1,7 @@
-import { exports } from "cloudflare:workers";
+import { evictDurableObject, runInDurableObject } from "cloudflare:test";
+import { env, exports } from "cloudflare:workers";
 import { describe, expect, it } from "vitest";
-import type { ServerMsg } from "../shared/protocol";
+import { FIRST_ROOM_BOARD, type ServerMsg } from "../shared/protocol";
 
 const BASE = "https://jianbing.test";
 
@@ -53,8 +54,9 @@ class Client {
   }
 }
 
-async function connect(roomId: string, cookie: string, lastSeq: number | null = null) {
-  const res = await exports.default.fetch(`${BASE}/api/rooms/${roomId}/ws`, {
+async function connect(roomId: string, cookie: string, lastSeq: number | null = null, boardId?: string) {
+  const board = boardId ? `?board=${encodeURIComponent(boardId)}` : "";
+  const res = await exports.default.fetch(`${BASE}/api/rooms/${roomId}/ws${board}`, {
     headers: { Upgrade: "websocket", Cookie: cookie, Origin: BASE },
   });
   expect(res.status).toBe(101);
@@ -107,6 +109,185 @@ describe("账号", () => {
 });
 
 describe("房间与联机", () => {
+  it("仅房主可以创建和切换棋盘，广播、撤销和重连按棋盘隔离", async () => {
+    const { owner, roomId, invite } = await setupRoom();
+    const member = await newUser();
+    const path = `/api/rooms/${roomId}`;
+    await api(path + "/join", { body: { code: invite }, cookie: member.cookie });
+    const a = await connect(roomId, owner.cookie);
+    const b = await connect(roomId, member.cookie);
+    expect((await a.next("welcome")).boardState).toEqual({
+      boards: [{ ...FIRST_ROOM_BOARD, lineCount: 0, createdAt: expect.any(Number), savedAt: null }],
+      activeBoardId: FIRST_ROOM_BOARD.id,
+    });
+    await b.next("welcome");
+
+    const first = { kind: "place", text: "白日依山尽", o: "h", x: 0, y: 0 };
+    const second = { ...first, text: "春眠不觉晓" };
+    a.send({ t: "op", opId: "first", op: first });
+    const ack1 = await a.next("ack");
+    await b.next("ops");
+    a.send({ t: "op", opId: "delete-first", op: { kind: "delete", lineId: ack1.line.id, baseVersion: 1 } });
+    const deleted = await a.next("ack");
+    await b.next("ops");
+
+    expect((await api(path + "/boards", { cookie: member.cookie, body: { name: "私建" } })).status).toBe(403);
+    expect((await api(path + "/boards", { cookie: owner.cookie, body: { name: " " } })).status).toBe(400);
+    expect((await api(path + "/boards", { cookie: owner.cookie, body: { name: "春诗" } })).status).toBe(201);
+    const created = (await b.next("boards")).boardState;
+    expect(created.activeBoardId).toBe(FIRST_ROOM_BOARD.id);
+    expect(created.boards.map((board) => board.name)).toEqual([FIRST_ROOM_BOARD.name, "春诗"]);
+    expect(created.boards[0]).toMatchObject({ lineCount: 0, savedAt: deleted.line.updatedAt });
+    expect(created.boards[1]).toMatchObject({ lineCount: 0, createdAt: expect.any(Number), savedAt: null });
+    const otherId = created.boards[1].id;
+    const activate = (boardId: string, cookie: string) => api(path + "/boards/" + boardId + "/activate", { cookie, method: "POST" });
+    expect((await activate(otherId, member.cookie)).status).toBe(403);
+    expect((await activate("missing", owner.cookie)).status).toBe(404);
+    expect((await activate(otherId, owner.cookie)).status).toBe(200);
+    const switched = await a.next("boards", (message) => message.boardState.activeBoardId === otherId);
+    expect(switched.boardState.boards).toEqual(created.boards);
+    await b.next("boards", (message) => message.boardState.activeBoardId === otherId);
+
+    b.send({ t: "op", opId: "in-flight", op: first });
+    await b.next("boards", (message) => message.boardState.activeBoardId === otherId);
+    const nextA = await connect(roomId, owner.cookie, null, otherId);
+    const nextB = await connect(roomId, member.cookie, null, otherId);
+    expect((await nextA.next("welcome")).lines).toEqual([]);
+    await nextB.next("welcome");
+    nextA.send({ t: "op", opId: "first", op: first });
+    expect((await nextA.next("reject")).reason).toBe("BAD_STATE");
+    nextA.send({ t: "op", opId: "wrong-restore", op: { kind: "restore", lineId: ack1.line.id, baseVersion: 2 } });
+    expect((await nextA.next("reject")).reason).toBe("NOT_FOUND");
+    nextA.send({ t: "op", opId: "second", op: second });
+    const ack2 = await nextA.next("ack");
+    expect((await nextB.next("ops")).events[0].line.text).toBe(second.text);
+    expect(a.msgs.some((message) => message.t === "ops")).toBe(false);
+
+    await evictDurableObject(env.ROOM.getByName(roomId), { webSockets: "close" });
+    expect((await api(path, { cookie: owner.cookie })).data.boardState.activeBoardId).toBe(otherId);
+    const reopened = await connect(roomId, member.cookie, null, otherId);
+    expect((await reopened.next("welcome")).lines.map((line) => line.text)).toEqual([second.text]);
+    expect((await activate(FIRST_ROOM_BOARD.id, owner.cookie)).status).toBe(200);
+    const back = await reopened.next("boards");
+    expect(back.boardState.boards).toEqual([
+      created.boards[0],
+      { ...created.boards[1], lineCount: 1, savedAt: ack2.line.updatedAt },
+    ]);
+
+    const again = await connect(roomId, owner.cookie, ack1.seq);
+    expect((await again.next("welcome")).full).toBe(false);
+    expect((await again.next("ops")).events.map((event) => event.seq)).toEqual([deleted.seq]);
+    again.send({ t: "op", opId: "first", op: first });
+    expect((await again.next("ack")).seq).toBe(ack1.seq);
+    again.send({ t: "op", opId: "restore-first", op: { kind: "restore", lineId: ack1.line.id, baseVersion: 2 } });
+    const restored = await again.next("ack");
+    expect(restored.line).toMatchObject({ text: first.text, deleted: false });
+    expect(restored.seq).toBeGreaterThan(ack2.seq);
+    expect((await api(path, { cookie: owner.cookie })).data.boardState.boards[0]).toMatchObject({
+      lineCount: 1,
+      savedAt: restored.line.updatedAt,
+    });
+    reopened.ws.close();
+    again.ws.close();
+  });
+
+  it("升级既有房间时保留首盘诗句及操作记录", async () => {
+    const { owner, roomId } = await setupRoom();
+    const client = await connect(roomId, owner.cookie);
+    await client.next("welcome");
+    const op = { kind: "place", text: "清泉石上流", o: "v", x: 1, y: 2 };
+    client.send({ t: "op", opId: "legacy", op });
+    const original = await client.next("ack");
+    client.ws.close();
+    const stub = env.ROOM.getByName(roomId);
+    await runInDurableObject(stub, (_room, state) => {
+      // 还原只有房间、诗句和操作记录的 v1 SQLite 布局。
+      state.storage.sql.exec(`
+        DROP INDEX ops_board;
+        DROP INDEX lines_board;
+        ALTER TABLE lines DROP COLUMN board_id;
+        ALTER TABLE ops DROP COLUMN board_id;
+        DROP TABLE boards;
+        UPDATE meta SET value = '1' WHERE key = 'schema_version';
+      `);
+    });
+    await evictDurableObject(stub, { webSockets: "close" });
+    const upgraded = await connect(roomId, owner.cookie);
+    const welcome = await upgraded.next("welcome");
+    expect(welcome.boardState.activeBoardId).toBe(FIRST_ROOM_BOARD.id);
+    expect(welcome.boardState.boards[0]).toEqual({
+      ...FIRST_ROOM_BOARD, lineCount: 1, createdAt: welcome.room.createdAt, savedAt: original.line.updatedAt,
+    });
+    expect(welcome.lines).toEqual([original.line]);
+    upgraded.send({ t: "op", opId: "legacy", op });
+    expect(await upgraded.next("ack")).toEqual(original);
+    upgraded.ws.close();
+  });
+
+  it("房主可重命名和删除棋盘，删除当前盘会同步切换且不会重用历史棋盘", async () => {
+    const { owner, roomId, invite } = await setupRoom();
+    const member = await newUser();
+    await api(`/api/rooms/${roomId}/join`, { cookie: member.cookie, body: { code: invite } });
+    const path = `/api/rooms/${roomId}/boards`;
+    const firstId = FIRST_ROOM_BOARD.id;
+    const a = await connect(roomId, owner.cookie);
+    const b = await connect(roomId, member.cookie);
+    const oldBoard = (await a.next("welcome")).boardState.boards[0];
+    await b.next("welcome");
+    const verse = { kind: "place", text: "明月松间照", o: "h", x: 0, y: 0 };
+    a.send({ t: "op", opId: "before-delete", op: verse });
+    const saved = await a.next("ack");
+    await b.next("ops");
+
+    const rename = (name: string, cookie: string) => api(`${path}/${firstId}`, { cookie, method: "PATCH", body: { name } });
+    const remove = (id: string, cookie = owner.cookie) => api(`${path}/${id}`, { cookie, method: "DELETE" });
+    expect((await rename("试图改名", member.cookie)).status).toBe(403);
+    expect((await remove(firstId, member.cookie)).status).toBe(403);
+    expect((await rename("  ", owner.cookie)).status).toBe(400);
+    expect((await rename(" 松间 ", owner.cookie)).status).toBe(200);
+    const renamed = (await b.next("boards")).boardState;
+    expect(renamed).toEqual({
+      activeBoardId: firstId,
+      boards: [{ ...oldBoard, name: "松间", lineCount: 1, savedAt: saved.line.updatedAt }],
+    });
+
+    expect((await api(path, { cookie: owner.cookie, body: { name: "备用棋盘" } })).status).toBe(201);
+    const second = (await b.next("boards")).boardState.boards[1];
+    expect((await api(path, { cookie: owner.cookie, body: { name: "临时棋盘" } })).status).toBe(201);
+    const third = (await b.next("boards")).boardState.boards[2];
+    expect((await remove(third.id)).status).toBe(200);
+    expect((await b.next("boards")).boardState).toEqual({ ...renamed, boards: [...renamed.boards, second] });
+
+    expect((await remove(firstId)).status).toBe(200);
+    const next = (await b.next("boards")).boardState;
+    expect(next).toEqual({ activeBoardId: second.id, boards: [second] });
+    expect((await a.next("boards", (m) => m.boardState.activeBoardId === second.id)).boardState).toEqual(next);
+    expect((await remove(firstId)).status).toBe(404);
+    a.send({ t: "op", opId: "stale-op", op: verse });
+    expect((await a.next("boards", (m) => m.boardState.activeBoardId === second.id)).boardState).toEqual(next);
+    const secondClient = await connect(roomId, member.cookie, null, second.id);
+    expect((await secondClient.next("welcome")).lines).toEqual([]);
+    secondClient.send({ t: "op", opId: "second-board", op: verse });
+    const latest = await secondClient.next("ack");
+
+    expect((await remove(second.id)).status).toBe(200);
+    const replacement = (await secondClient.next("boards")).boardState;
+    expect(replacement.boards).toEqual([{
+      id: replacement.activeBoardId, name: FIRST_ROOM_BOARD.name, lineCount: 0, createdAt: expect.any(Number), savedAt: null,
+    }]);
+    expect([firstId, second.id, third.id]).not.toContain(replacement.activeBoardId);
+    const stub = env.ROOM.getByName(roomId);
+    expect(await runInDurableObject(stub, (_room, state) =>
+      state.storage.sql.exec(`SELECT (SELECT count(*) FROM lines) AS lines, (SELECT count(*) FROM ops) AS ops`).one(),
+    )).toEqual({ lines: 0, ops: 0 });
+    await evictDurableObject(stub, { webSockets: "close" });
+    const afterRestart = await connect(roomId, owner.cookie, null, replacement.activeBoardId);
+    expect(await afterRestart.next("welcome")).toMatchObject({ boardState: replacement, seq: latest.seq, lines: [] });
+    afterRestart.send({ t: "op", opId: "after-restart", op: verse });
+    expect((await afterRestart.next("ack")).seq).toBeGreaterThan(latest.seq);
+    afterRestart.ws.close();
+  });
+
   it("加入、列表、放置、冲突、广播", async () => {
     const { owner, roomId, invite } = await setupRoom();
     const guest = await newUser();
