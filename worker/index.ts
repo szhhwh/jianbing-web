@@ -10,6 +10,7 @@ import {
   sha256Hex,
   timingSafeEqualHex,
 } from "./util";
+import { hanChars, SUGGEST_REV, suggestPoems } from "./poems";
 
 export { RoomDO } from "./room-do";
 
@@ -492,6 +493,31 @@ app.post("/api/rooms/:id/restore", requireUser, async (c) => {
     .bind(Date.now(), id)
     .run();
   return c.json({ ok: true });
+});
+
+// ---------------- 诗句提示 ----------------
+
+/** 结果按查询串缓存在边缘（诗词库只读，重新导入后最多一天内生效） */
+app.get("/api/poems/suggest", requireUser, async (c) => {
+  const q = hanChars(c.req.query("q") ?? "");
+  const must = hanChars(c.req.query("c") ?? "")[0] ?? null;
+  if (q.length === 0 && !must) return c.json({ items: [] });
+
+  const url = new URL(c.req.url);
+  const key = new Request(`${url.origin}/__cache/poems/suggest?v=${SUGGEST_REV}&q=${encodeURIComponent(q.join(""))}&c=${must ?? ""}`);
+  const cache = (caches as unknown as { default: Cache }).default;
+  const hit = await cache.match(key);
+  if (hit) {
+    const res = new Response(hit.body, hit);
+    res.headers.set("Cache-Control", "private, max-age=600");
+    return res;
+  }
+  const items = await suggestPoems(c.env.POEMS, q, must);
+  const body = JSON.stringify({ items });
+  c.executionCtx.waitUntil(
+    cache.put(key, new Response(body, { headers: { "Content-Type": "application/json", "Cache-Control": "public, max-age=86400" } })),
+  );
+  return new Response(body, { headers: { "Content-Type": "application/json", "Cache-Control": "private, max-age=600" } });
 });
 
 app.get("/api/rooms/:id/ws", async (c) => {

@@ -13,6 +13,12 @@
       "database_name": "jianbing",
       "database_id": "69f4d79f-428f-404d-a30f-e4f40a0c9d6f",
       "migrations_dir": "migrations"
+    },
+    {
+      "binding": "POEMS",
+      "database_name": "jianbing-poems",
+      "database_id": "1720df9a-1d8c-460e-8aa4-52e083b74732",
+      "migrations_dir": "migrations-poems"
     }
   ],
   "durable_objects": {

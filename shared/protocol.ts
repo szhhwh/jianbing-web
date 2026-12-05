@@ -161,3 +161,11 @@ export interface Me {
   id: string;
   username: string;
 }
+
+/** 诗句提示（GET /api/poems/suggest?q=&c=） */
+export interface PoemSuggestion {
+  text: string;
+  title: string;
+  author: string;
+  dynasty: string;
+}

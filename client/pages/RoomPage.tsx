@@ -3,6 +3,7 @@ import type { Line, Me } from "../../shared/protocol";
 import { normalizeText, step, type Orientation } from "../../shared/rules";
 import { api, ApiError, errMsg } from "../api";
 import { Board, type CellInfo } from "../board/Board";
+import { PoemSuggest, SuggestToggle, useSuggestPref } from "../room/PoemSuggest";
 import { RoomStore, reasonText } from "../room/store";
 import { navigate } from "../router";
 import { haptic } from "../ui/motion";
@@ -127,6 +128,8 @@ function RoomView(props: { roomId: string; user: Me }) {
   const [orient, setOrient] = useState<Orientation>("h");
   const [inputErr, setInputErr] = useState("");
   const [settings, setSettings] = useState(false);
+  const [suggestOn, setSuggestOn] = useSuggestPref();
+  const [hideSuggestFor, setHideSuggestFor] = useState("");
   const composerOpenRef = useRef(false);
   composerOpenRef.current = composerOpen;
   const targetRef = useRef<Target | null>(null);
@@ -213,6 +216,7 @@ function RoomView(props: { roomId: string; user: Me }) {
       toast("房间已被房主锁定", "error");
       return;
     }
+    setHideSuggestFor(t?.kind === "edit" ? t.original : "");
     if (t?.kind === "edit") {
       setText(t.original);
     } else if (targetRef.current?.kind === "edit") {
@@ -580,6 +584,7 @@ function RoomView(props: { roomId: string; user: Me }) {
                   }
                 }}
               />
+              <SuggestToggle on={suggestOn} onChange={setSuggestOn} />
               {!target || target.kind === "cell" ? (
                 <div class="seg" role="radiogroup" aria-label="排列方向">
                   <span class={`seg-thumb ${orient}`} />
@@ -592,6 +597,20 @@ function RoomView(props: { roomId: string; user: Me }) {
                 </div>
               ) : null}
             </div>
+            {suggestOn && (
+              <PoemSuggest
+                text={text}
+                must={target?.kind === "align" ? target.ch : null}
+                hideFor={hideSuggestFor}
+                onPick={(t) => {
+                  setText(t);
+                  setHideSuggestFor(t);
+                  if (target?.kind !== "edit") store.setDraft(t);
+                  setInputErr("");
+                  inputRef.current?.focus();
+                }}
+              />
+            )}
             {inputErr && <div class="error">{inputErr}</div>}
             <div class="composer-foot">
               <button class="btn small ghost" onClick={closeComposer}>
