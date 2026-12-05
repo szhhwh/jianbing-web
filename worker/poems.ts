@@ -5,7 +5,7 @@ const HAN = /^\p{Script=Han}$/u;
 const MAX_QUERY = 20;
 const MAX_RESULTS = 20;
 /** 排序规则或诗词库变化时加一，使边缘缓存失效 */
-export const SUGGEST_REV = 1;
+export const SUGGEST_REV = 2;
 
 /** 与 scripts/seed-poems.mjs 一致：每个汉字 → "x" + 码位十六进制（FTS5 ascii 词元） */
 export function token(ch: string) {

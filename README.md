@@ -28,7 +28,7 @@ npm run typecheck
 
 ```bash
 npm run deploy         # 类型检查 → 测试 → 主库迁移 → 构建 → 发布 Worker
-npm run deploy:poems   # 诗词库迁移 → 按差量更新线上诗词库
+npm run deploy:poems   # 诗词库迁移 → 全量重建线上诗词库
 ```
 
 新环境首次发布前，先运行 `npm run deploy:poems` 初始化诗词库。
@@ -37,10 +37,15 @@ npm run deploy:poems   # 诗词库迁移 → 按差量更新线上诗词库
 
 ## 诗词库
 
-基础版本，来自 [chinese-poetry](https://github.com/chinese-poetry/chinese-poetry)（MIT）：唐诗三百首、千家诗、宋词三百首、诗经、楚辞、纳兰性德诗集、曹操诗集，约 1500 首、2.3 万句，繁体来源已转为简体。
+服务端全量库覆盖先秦至清，来自 [chinese-poetry](https://github.com/chinese-poetry/chinese-poetry) 和 [Werneror/Poetry](https://github.com/Werneror/Poetry)（均为 MIT），约 74.2 万首、628.4 万句唯一正文（作品中共 797.9 万句，含篇内叠句和跨作品复用）。繁体统一转为简体；含缺字/异体占位符、残句或无法完整切分的作品会被整首排除，避免截断和漏字。
 
-- 修改来源后运行 `node scripts/build-poems.mjs`，生成新的 `data/poems.json`。
-- `node scripts/seed-poems.mjs --local` 更新本地诗词库，`npm run deploy:poems` 更新线上诗词库。更新时保留已有诗句的 ID，新诗句按导入顺序排在同档候选的末尾。已移除的诗句会从诗词库和全文索引一起删除。
+两套语料的许可和版权声明随离线选集一起发布。[诗词数据许可](public/poems-license.txt)
+
+- 已核对并应用上游开放 PR 的数据修正：chinese-poetry #419、#431、#378、#379、#384、#385，以及 Werneror/Poetry #11；依赖升级、格式化、脚本和非本库数据源的 PR 未纳入。
+- `poem_lines` 只保存唯一的诗句正文，提示索引不会重复；`poem_line_links` 保存每首作品的完整顺序，篇内叠句和跨作品复用不会丢失。
+- `data/poems-full.json.gz` 是服务端全量数据，由构建脚本生成，不进入 Git；`data/poems.json` 是约 2 千首、3 万句的游客离线选集。
+- 修改来源后运行 `node scripts/build-poems.mjs`，重新生成两份数据。
+- `node scripts/seed-poems.mjs --local` 更新本地诗词库（直接批量写入本地 D1 的 SQLite 文件），`npm run deploy:poems` 全量重建线上诗词库。全量重建会重新分配诗句 ID，数据更新后需递增 `SUGGEST_REV` 使旧缓存失效。
 - 词库更新后，已有边缘缓存最多保留一天。
 - 修改排序规则后，把 `worker/poems.ts` 中的 `SUGGEST_REV` 加一，使边缘缓存失效。
 

@@ -1,4 +1,4 @@
--- 诗词库：只读参考数据，由 scripts/seed-poems.mjs 从 data/poems.json 导入，可随时整体重建
+-- 诗词库：只读参考数据，由 scripts/seed-poems.mjs 从 data/poems-full.json.gz 导入，可随时整体重建
 
 CREATE TABLE poems (
   id      INTEGER PRIMARY KEY,
@@ -8,7 +8,8 @@ CREATE TABLE poems (
   source  TEXT NOT NULL
 );
 
--- 诗句（按标点切分后的一句）。id 越小越常见，查询时作为热度排序
+-- 唯一的诗句正文。id 越小越常见，查询时作为热度排序；
+-- 一首作品的完整顺序（含复用句）见 poem_line_links。
 CREATE TABLE poem_lines (
   id      INTEGER PRIMARY KEY,
   poem_id INTEGER NOT NULL,

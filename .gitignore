@@ -6,3 +6,4 @@ dist/
 .dev.vars
 *.log
 .cache/
+data/poems-full.json.gz
