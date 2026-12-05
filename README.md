@@ -16,8 +16,7 @@
 ```bash
 npm install
 npx wrangler d1 migrations apply jianbing --local   # 首次
-npx wrangler d1 migrations apply jianbing-poems --local
-node scripts/seed-poems.mjs --local                 # 导入诗词库（版本未变时自动跳过）
+node scripts/seed-poems.mjs --local                 # 迁移并增量更新本地诗词库
 npm run dev                                         # http://localhost:5173
 npm test                                            # 规则单测 + Worker/DO 集成测试
 npm run typecheck
@@ -28,8 +27,11 @@ npm run typecheck
 `.env` 中需要 `CF_ACCOUNT_ID` 与 `CF_SECRET_ID`（Cloudflare API 令牌）：
 
 ```bash
-npm run deploy   # 类型检查 → 测试 → 远程 D1 迁移 → 诗词库导入（有变化时）→ 构建 → wrangler deploy
+npm run deploy         # 类型检查 → 测试 → 主库迁移 → 构建 → 发布 Worker
+npm run deploy:poems   # 诗词库迁移 → 按差量更新线上诗词库
 ```
+
+新环境首次发布前，先运行 `npm run deploy:poems` 初始化诗词库。
 
 `.dev.vars` 的存在是为了阻止 Wrangler 在本地开发时把 `.env` 中的令牌注入 Worker，请勿删除。
 
@@ -37,8 +39,9 @@ npm run deploy   # 类型检查 → 测试 → 远程 D1 迁移 → 诗词库导
 
 基础版本，来自 [chinese-poetry](https://github.com/chinese-poetry/chinese-poetry)（MIT）：唐诗三百首、千家诗、宋词三百首、诗经、楚辞、纳兰性德诗集、曹操诗集，约 1500 首、2.3 万句，繁体来源已转为简体。
 
-- `node scripts/build-poems.mjs`：下载来源（固定提交）→ 繁转简 → 按标点切句、去重 → 生成 `data/poems.json`。要扩充词库，在脚本里增加来源即可，越靠前的来源在提示中越靠前。
-- `node scripts/seed-poems.mjs --local|--remote [--force]`：按版本号整体重建 D1 诗词库。
+- 修改来源后运行 `node scripts/build-poems.mjs`，生成新的 `data/poems.json`。
+- `node scripts/seed-poems.mjs --local` 更新本地诗词库，`npm run deploy:poems` 更新线上诗词库。更新时保留已有诗句的 ID，新诗句按导入顺序排在同档候选的末尾。已移除的诗句会从诗词库和全文索引一起删除。
+- 词库更新后，已有边缘缓存最多保留一天。
 - 修改排序规则后，把 `worker/poems.ts` 中的 `SUGGEST_REV` 加一，使边缘缓存失效。
 
 ## 数据安全

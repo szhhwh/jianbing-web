@@ -7,7 +7,8 @@
     "build": "vite build",
     "typecheck": "tsc -p tsconfig.worker.json && tsc -p tsconfig.client.json",
     "test": "vitest run",
-    "deploy": "node scripts/deploy.mjs"
+    "deploy": "node scripts/deploy.mjs",
+    "deploy:poems": "node scripts/seed-poems.mjs --remote"
   },
   "dependencies": {
     "hono": "^4.13.23",
