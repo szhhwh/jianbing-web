@@ -1,36 +1,21 @@
 import { render } from "preact";
-import { useEffect, useState } from "preact/hooks";
+import { useEffect, useRef, useState } from "preact/hooks";
 import type { Me } from "../shared/protocol";
 import { api } from "./api";
 import { navigate, safeNext, useLocation } from "./router";
 import { Toasts } from "./ui/Toast";
 import { AuthPage } from "./pages/AuthPage";
-import { HomePage } from "./pages/HomePage";
-import { RoomPage } from "./pages/RoomPage";
+import { HomePage, type ConnectionStatus } from "./pages/HomePage";
+import { GuestPage, RoomPage } from "./pages/RoomPage";
 import "./styles.css";
 
 // 阻止 iOS Safari 双指缩放整个页面
 document.addEventListener("gesturestart", (e) => e.preventDefault());
 document.addEventListener("dblclick", (e) => e.preventDefault(), { passive: false });
 
-// 软键盘：用 visualViewport 计算被键盘遮挡的高度
-function trackKeyboard() {
-  const vv = window.visualViewport;
-  if (!vv) return;
-  const update = () => {
-    const kb = Math.max(0, window.innerHeight - vv.height - vv.offsetTop);
-    document.documentElement.style.setProperty("--kb", `${Math.round(kb)}px`);
-    if (document.body.classList.contains("room-mode") && window.scrollY !== 0) window.scrollTo(0, 0);
-  };
-  vv.addEventListener("resize", update);
-  vv.addEventListener("scroll", update);
-  update();
-}
-trackKeyboard();
-
 if (import.meta.env.PROD && "serviceWorker" in navigator) {
   void navigator.serviceWorker.register("/sw.js").catch((error) => {
-    console.warn("无法启用断网提示页", error);
+    console.warn("无法缓存离线游戏", error);
   });
 }
 
@@ -52,32 +37,56 @@ function Pages({
   }
   if (!user) {
     const next = encodeURIComponent(path + location.search);
-    return <Redirect to={`/login${path !== "/" ? `?next=${next}` : ""}`} />;
+    return <Redirect to={`/login?next=${next}`} />;
   }
   const m = path.match(/^\/r\/([a-z0-9]+)\/?$/);
-  if (m) return <RoomPage key={m[1]} roomId={m[1]} inviteCode={query.get("c")} user={user} />;
-  return <HomePage user={user} onLogout={() => setUser(null)} />;
+  if (m) return <RoomPage key={m[1]} roomId={m[1]} inviteCode={query.get("c")} />;
+  return <Redirect to="/" />;
+}
+
+function StartPage({ status, retry }: { status: string; retry?: () => void }) {
+  return (
+    <main class="page start-page">
+      <h1 class="brand">诗词摊煎饼</h1>
+      <p class="brand-sub">一句接一句，越摊越大</p>
+      <div class="card start-actions">
+        <button class="btn primary block" onClick={() => navigate("/guest")}>
+          单人游玩
+        </button>
+        <p class="hint">无需账号，进度只保存在当前浏览器。</p>
+        <p class="hint start-status" role="status">{status}</p>
+        {retry && <button class="btn block" onClick={retry}>重试联机</button>}
+      </div>
+    </main>
+  );
 }
 
 function App() {
   const loc = useLocation();
+  const local = loc.path === "/guest" || loc.path === "/guest/";
+  const guestBoard = loc.path.match(/^\/guest\/([a-z0-9-]+)\/?$/);
+  const online = !local && !guestBoard;
   const [user, setUser] = useState<Me | null>();
-  const [connection, setConnection] = useState<"checking" | "ready" | "offline" | "failed">("checking");
+  const [connection, setConnection] = useState<ConnectionStatus>("checking");
   const [attempt, setAttempt] = useState(0);
+  const sessionReady = useRef(false);
 
   useEffect(() => {
     let request: AbortController | undefined;
 
     function offline() {
       request?.abort();
+      sessionReady.current = false;
       setConnection("offline");
     }
 
     async function verifySession() {
+      if (!online) return;
       if (!navigator.onLine) return offline();
       request?.abort();
       const controller = new AbortController();
       request = controller;
+      sessionReady.current = false;
       setConnection("checking");
       try {
         const session = await api<{ user: Me | null }>("/api/me", {
@@ -86,7 +95,8 @@ function App() {
         });
         if (controller.signal.aborted) return;
         if (session.user === undefined) throw new Error("会话响应缺少用户状态");
-        setUser((current) => (current === undefined ? session.user : current));
+        setUser(session.user);
+        sessionReady.current = true;
         setConnection("ready");
       } catch {
         if (!controller.signal.aborted) setConnection("failed");
@@ -95,13 +105,20 @@ function App() {
 
     window.addEventListener("offline", offline);
     window.addEventListener("online", verifySession);
-    void verifySession();
+    if (!navigator.onLine) offline();
+    else if (!sessionReady.current) void verifySession();
     return () => {
       request?.abort();
       window.removeEventListener("offline", offline);
       window.removeEventListener("online", verifySession);
     };
-  }, [attempt]);
+  }, [online, attempt]);
+
+  const retry = () => setAttempt((n) => n + 1);
+  if (guestBoard) return <GuestPage key={guestBoard[1]} boardId={guestBoard[1]} />;
+  if (loc.path === "/" || local) {
+    return <HomePage user={user} local={local} connection={connection} onLogout={() => setUser(null)} onRetry={retry} />;
+  }
 
   return (
     <>
@@ -111,24 +128,11 @@ function App() {
         </div>
       )}
       {connection !== "ready" && (
-        <div class="connection-screen">
-          {connection === "checking" ? (
-            <div class="loader" role="status" aria-label="正在连接">
-              <span>摊</span>
-              <span>煎</span>
-              <span>饼</span>
-            </div>
-          ) : (
-            <div>
-              <h1 role="status">{connection === "offline" ? "网络已断开" : "暂时无法连接服务器"}</h1>
-              <p>请检查网络连接，联网后才能继续游戏。</p>
-              {connection === "failed" && (
-                <button class="btn primary" onClick={() => setAttempt((n) => n + 1)}>
-                  重试
-                </button>
-              )}
-            </div>
-          )}
+        <div class="start-overlay">
+          <StartPage
+            status={connection === "checking" ? "正在连接服务器…" : connection === "offline" ? "当前离线" : "暂时无法连接服务器"}
+            retry={connection === "failed" ? retry : undefined}
+          />
         </div>
       )}
     </>

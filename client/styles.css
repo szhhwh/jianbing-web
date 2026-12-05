@@ -13,7 +13,6 @@
   --radius: 14px;
   --shadow: 0 6px 24px rgba(60, 40, 20, 0.12);
   --kai: "Kaiti SC", "STKaiti", "KaiTi", "BiauKai", "TW-Kai", "Noto Serif SC", "Source Han Serif SC", "Songti SC", serif;
-  --kb: 0px;
   --safe-b: env(safe-area-inset-bottom, 0px);
   --safe-t: env(safe-area-inset-top, 0px);
 }
@@ -169,6 +168,32 @@ a {
   font-size: 17px;
 }
 
+.start-page {
+  max-width: 420px;
+}
+.start-page .brand {
+  font-weight: 500;
+}
+.start-actions {
+  text-align: center;
+}
+.start-actions .hint {
+  margin: 10px 0 18px;
+}
+.start-actions .start-status {
+  margin-bottom: 10px;
+}
+.start-overlay {
+  position: fixed;
+  inset: 0;
+  z-index: 110;
+  overflow: auto;
+  background: var(--paper);
+}
+.guest-entry {
+  margin-top: 12px;
+}
+
 .card {
   background: var(--card);
   border-radius: var(--radius);
@@ -211,6 +236,33 @@ a {
   margin: 0;
 }
 
+.play-modes {
+  display: flex;
+  gap: 4px;
+  margin-bottom: 16px;
+  padding: 4px;
+  background: var(--paper-2);
+  border-radius: 12px;
+}
+.play-modes a {
+  flex: 1;
+  min-height: 42px;
+  display: grid;
+  place-items: center;
+  border-radius: 9px;
+  color: var(--ink-2);
+  text-decoration: none;
+}
+.play-modes a[aria-current="page"] {
+  background: var(--card);
+  color: var(--ink);
+  font-weight: 650;
+  box-shadow: var(--shadow);
+}
+.room-add-board {
+  margin-top: 14px;
+}
+
 .tabs {
   display: flex;
   gap: 4px;
@@ -239,6 +291,9 @@ a {
   display: flex;
   flex-direction: column;
   gap: 10px;
+}
+.room-list-loading {
+  min-height: 160px;
 }
 .room-card {
   display: flex;
@@ -282,6 +337,43 @@ a {
   color: var(--muted);
   margin-top: 3px;
 }
+.board-card-info {
+  display: flex;
+  flex-direction: column;
+}
+.board-card-action {
+  flex: none;
+  white-space: nowrap;
+}
+.local-board-tools,
+.board-card-heading {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+}
+.local-board-tools > .primary,
+.local-board-tools > h2 {
+  flex: 1;
+}
+.local-board-tools > h2 {
+  margin: 0;
+  font-size: 17px;
+}
+.room-card.board-list-card {
+  flex-direction: column;
+  align-items: stretch;
+  gap: 8px;
+}
+.board-management-actions {
+  display: flex;
+  justify-content: flex-end;
+  gap: 8px;
+  border-top: 1px solid var(--line);
+  padding-top: 8px;
+}
+.board-management-actions .btn {
+  min-height: 40px;
+}
 .empty {
   text-align: center;
   color: var(--muted);
@@ -300,6 +392,7 @@ a {
   display: flex;
   align-items: flex-end;
   justify-content: center;
+  padding-block: var(--viewport-occluded-top, 0px) var(--viewport-occluded-bottom, 0px);
   animation: fade 0.15s ease;
 }
 @media (min-width: 600px) {
@@ -310,7 +403,7 @@ a {
 .sheet {
   width: 100%;
   max-width: 520px;
-  max-height: 88dvh;
+  max-height: min(88dvh, 100%);
   overflow-y: auto;
   background: var(--card);
   border-radius: 20px 20px 0 0;
@@ -340,6 +433,9 @@ a {
 }
 .sheet-title h2 {
   margin: 0 0 10px;
+}
+.sheet-title-action {
+  margin: 0 8px 10px auto;
 }
 .sheet-title .icon-btn {
   margin: -8px -6px 0 0;
@@ -443,9 +539,10 @@ a {
 /* ---------------- 房间 ---------------- */
 
 .room {
+  --room-bottom-inset: max(var(--safe-b), var(--viewport-occluded-bottom, 0px));
   position: fixed;
   inset: 0;
-  overflow: hidden;
+  overflow: clip;
   user-select: none;
   -webkit-user-select: none;
   -webkit-touch-callout: none;
@@ -514,6 +611,13 @@ a {
   display: flex;
   align-items: center;
   gap: 4px;
+  white-space: nowrap;
+}
+.room-title .board-name {
+  overflow: hidden;
+  text-overflow: ellipsis;
+  color: var(--ink-2);
+  font-weight: 650;
 }
 .dot {
   width: 7px;
@@ -529,7 +633,7 @@ a {
 .zoom-ctrl {
   position: absolute;
   right: 10px;
-  bottom: calc(84px + var(--safe-b) + var(--kb));
+  bottom: calc(84px + var(--room-bottom-inset));
   display: flex;
   flex-direction: column;
   gap: 6px;
@@ -548,10 +652,12 @@ a {
 /* 底部输入栏 */
 .composer {
   position: absolute;
-  left: 0;
-  right: 0;
-  bottom: var(--kb);
-  padding: 8px 10px calc(8px + var(--safe-b));
+  inset: var(--viewport-occluded-top, 0px) 0 var(--room-bottom-inset);
+  display: flex;
+  flex-direction: column;
+  justify-content: flex-end;
+  padding: calc(8px + max(0px, var(--safe-t) - var(--viewport-occluded-top, 0px)))
+    max(10px, env(safe-area-inset-right, 0px)) 8px max(10px, env(safe-area-inset-left, 0px));
   z-index: 20;
   pointer-events: none;
 }
@@ -576,12 +682,22 @@ a {
 }
 .composer-panel {
   margin: 0 auto;
+  display: flex;
+  flex-direction: column;
   width: min(100%, 520px);
+  max-height: 100%;
+  overflow-y: auto;
+  overscroll-behavior: contain;
   background: var(--card);
   border: 1px solid var(--line);
   border-radius: 18px;
   box-shadow: var(--shadow);
   padding: 10px;
+}
+.composer-target,
+.composer-panel > .error,
+.composer-controls {
+  flex-shrink: 0;
 }
 .composer-target {
   display: flex;
@@ -610,6 +726,11 @@ a {
   font-family: var(--kai);
   font-size: 19px;
   min-width: 0;
+  -webkit-user-select: text;
+  user-select: text;
+}
+.composer-panel > .error {
+  margin: 0 0 8px;
 }
 .seg {
   display: flex;
@@ -639,6 +760,21 @@ a {
   justify-content: space-between;
   margin-top: 8px;
   gap: 8px;
+}
+@media (orientation: landscape) and (min-width: 520px) and (max-height: 500px) {
+  .composer-controls {
+    display: flex;
+    align-items: center;
+    gap: 8px;
+  }
+  .composer-row {
+    flex: 1;
+    min-width: 0;
+  }
+  .composer-foot {
+    margin-top: 0;
+    flex: none;
+  }
 }
 
 .ended {
@@ -970,14 +1106,7 @@ a {
   }
 }
 .composer-panel {
-  animation: panel-in 0.32s cubic-bezier(0.2, 1, 0.3, 1);
-  transform-origin: 50% 100%;
-}
-@keyframes panel-in {
-  from {
-    opacity: 0;
-    transform: translateY(30px) scale(0.96);
-  }
+  animation: fade 0.15s ease;
 }
 .composer-target {
   animation: fade 0.25s ease;
@@ -1302,11 +1431,15 @@ a {
   }
 }
 .suggest {
-  margin-top: 8px;
+  display: flex;
+  flex-direction: column;
+  min-height: 0;
+  margin-bottom: 8px;
+  overflow: hidden;
   animation: fade 0.2s ease;
 }
 .suggest-list {
-  max-height: clamp(96px, calc(100dvh - var(--kb) - 250px), 264px);
+  max-height: 264px;
   overflow-y: auto;
   overscroll-behavior: contain;
   -webkit-overflow-scrolling: touch;

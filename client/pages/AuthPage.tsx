@@ -169,6 +169,9 @@ export function AuthPage(props: { mode: Mode; onAuthed: (u: Me) => void }) {
           )}
         </div>
       </form>
+      <button class="btn block guest-entry" onClick={() => navigate("/guest")}>
+        单人游玩
+      </button>
     </div>
   );
 }

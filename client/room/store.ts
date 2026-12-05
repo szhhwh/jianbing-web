@@ -19,13 +19,17 @@ import {
   REASON_TEXT,
   type LineReason,
 } from "../../shared/rules";
-import type { Line, Member, Op, Presence, Role, RoomSettings, ServerMsg } from "../../shared/protocol";
+import {
+  FIRST_ROOM_BOARD, LIMITS, REJECT_TEXT,
+  type Line, type Member, type Op, type Presence, type Role, type RoomBoards, type RoomSettings, type ServerMsg,
+} from "../../shared/protocol";
 import { haptic } from "../ui/motion";
+import { FIRST_LOCAL_BOARD_ID, GUEST_BOARD_ID, GuestBoardChanged, GuestBoardMissing, loadGuestBoard, saveGuestBoard } from "./guest-board";
 
 /** 诗句变化事件：供盘面播放动画。settle=自己刚提交的待定块落定 */
 export type LineEvent = { prev: Line | undefined; next: Line; settle: boolean; by: string | null };
 
-export type ConnStatus = "connecting" | "open" | "reconnecting" | "ended";
+export type ConnStatus = "connecting" | "open" | "reconnecting" | "ended" | "storage-error";
 export type EndReason = "deleted" | "kicked" | "not_member";
 
 export interface Pending {
@@ -84,6 +88,22 @@ function newOpId() {
   return crypto.randomUUID?.() ?? `${Date.now()}-${Math.random().toString(36).slice(2)}`;
 }
 
+function boardStorageId(roomId: string, boardId: string) {
+  const firstId = roomId === GUEST_BOARD_ID ? FIRST_LOCAL_BOARD_ID : FIRST_ROOM_BOARD.id;
+  return boardId === firstId ? roomId : `${roomId}:${boardId}`;
+}
+
+export function clearBoardCache(roomId: string, boardId: string) {
+  const id = boardStorageId(roomId, boardId);
+  try {
+    localStorage.removeItem(`jb:room:${id}`);
+    localStorage.removeItem(`jb:room:${id}:draft`);
+    localStorage.removeItem(`jb:cam:${id}`);
+  } catch {
+    // 棋盘存档已经删除，本地缓存可能无法访问。
+  }
+}
+
 export class RoomStore {
   lines = new Map<string, Line>();
   grid: Grid = new Map();
@@ -112,6 +132,10 @@ export class RoomStore {
   undoStack: HistoryEntry[] = [];
   redoStack: HistoryEntry[] = [];
   private submitting = new Map<string, Submitting>();
+  private guestDeleted = new Map<string, Line>();
+  storageError = "";
+  guestBoardName = "";
+  lastBoardEditAt: number | null = null;
 
   private ws: WebSocket | null = null;
   private retry = 0;
@@ -121,12 +145,23 @@ export class RoomStore {
   private lastPresenceSent = 0;
   private listeners = new Set<() => void>();
   private disposed = false;
+  private knownBoardIds = new Set<string>();
+  boardDeleted = false;
 
   onToast: (msg: string, kind?: "info" | "error") => void = () => {};
   onFirstSync: () => void = () => {};
+  onBoards: (state: RoomBoards) => void = () => {};
 
-  constructor(public roomId: string) {
+  constructor(public readonly roomId: string, public readonly boardId: string) {
     this.restoreLocal();
+  }
+
+  get guest() {
+    return this.roomId === GUEST_BOARD_ID;
+  }
+
+  get storageId() {
+    return boardStorageId(this.roomId, this.boardId);
   }
 
   // ---------------- 订阅 ----------------
@@ -149,17 +184,18 @@ export class RoomStore {
   // ---------------- 本地持久化（刷新不丢） ----------------
 
   private get storageKey() {
-    return `jb:room:${this.roomId}`;
+    return `jb:room:${this.storageId}`;
   }
 
   private persistLocal() {
+    if (this.boardDeleted) return;
     try {
       const p = this.pending;
       localStorage.setItem(
         this.storageKey,
         JSON.stringify({
           pending: p,
-          submitting: [...this.submitting.values()].filter((s) => s.tag.kind === "normal"),
+          submitting: this.guest ? undefined : [...this.submitting.values()].filter((s) => s.tag.kind === "normal"),
         }),
       );
     } catch {
@@ -173,17 +209,22 @@ export class RoomStore {
       if (!raw) return;
       const data = JSON.parse(raw) as { pending: Pending | null; submitting: Submitting[] };
       this.pending = data.pending ?? null;
-      for (const s of data.submitting ?? []) this.submitting.set(s.opId, s);
+      if (!this.guest) for (const s of data.submitting ?? []) this.submitting.set(s.opId, s);
     } catch {
       // ignore
     }
   }
 
   getDraft(): string {
-    return localStorage.getItem(`${this.storageKey}:draft`) ?? "";
+    try {
+      return localStorage.getItem(`${this.storageKey}:draft`) ?? "";
+    } catch {
+      return "";
+    }
   }
 
   setDraft(text: string) {
+    if (this.boardDeleted) return;
     try {
       localStorage.setItem(`${this.storageKey}:draft`, text);
     } catch {
@@ -194,6 +235,10 @@ export class RoomStore {
   // ---------------- 连接 ----------------
 
   connect() {
+    if (this.guest) {
+      void this.connectGuest();
+      return;
+    }
     if (this.disposed || this.status === "ended" || !navigator.onLine) return;
     if (this.ws && (this.ws.readyState === WebSocket.OPEN || this.ws.readyState === WebSocket.CONNECTING)) return;
     if (this.retryTimer) {
@@ -201,7 +246,7 @@ export class RoomStore {
       this.retryTimer = null;
     }
     const proto = location.protocol === "https:" ? "wss" : "ws";
-    const ws = new WebSocket(`${proto}://${location.host}/api/rooms/${this.roomId}/ws`);
+    const ws = new WebSocket(`${proto}://${location.host}/api/rooms/${this.roomId}/ws?board=${encodeURIComponent(this.boardId)}`);
     this.ws = ws;
     ws.onopen = () => {
       if (this.ws !== ws) return;
@@ -235,7 +280,7 @@ export class RoomStore {
   }
 
   pause() {
-    if (this.status === "ended") return;
+    if (this.guest || this.status === "ended") return;
     this.closeSocket();
     this.markReconnecting();
   }
@@ -268,7 +313,7 @@ export class RoomStore {
 
   /** 页面回到前台或网络恢复时立即重连 */
   wake() {
-    if (this.status === "ended") return;
+    if (this.guest || this.status === "ended") return;
     if (!this.ws || this.ws.readyState === WebSocket.CLOSED || this.ws.readyState === WebSocket.CLOSING) {
       this.retry = 0;
       this.connect();
@@ -292,12 +337,147 @@ export class RoomStore {
   }
 
   get connected() {
-    return this.status === "open" && this.ws?.readyState === WebSocket.OPEN && navigator.onLine;
+    return this.status === "open" && (this.guest || (this.ws?.readyState === WebSocket.OPEN && navigator.onLine));
+  }
+
+  // ---------------- 游客棋盘 ----------------
+
+  private async connectGuest() {
+    this.status = "connecting";
+    this.emit();
+    try {
+      const board = await loadGuestBoard(this.boardId);
+      if (this.disposed) return;
+      if (!board) {
+        this.forgetRemovedBoard();
+        this.storageError = "找不到这块本地棋盘。";
+        this.status = "storage-error";
+        this.emit();
+        return;
+      }
+      this.guestBoardName = board.name;
+      const userId = GUEST_BOARD_ID;
+      this.me = { userId, role: "owner" };
+      this.members = [{ userId, username: "游客", role: "owner", joinedAt: 0 }];
+      this.lines = new Map(board.lines.map((line) => [line.id, line]));
+      this.grid = buildGrid(this.lines.values());
+      this.seq = board.seq;
+      this.selected = null;
+      this.undoStack = [];
+      this.redoStack = [];
+      this.guestDeleted.clear();
+      const p = this.pending;
+      if (p) {
+        if ((p.opId && p.opId === board.lastOpId) || (p.sourceId && this.lines.get(p.sourceId)?.version !== p.sourceVersion)) {
+          this.pending = null;
+        } else {
+          p.status = "edit";
+          delete p.opId;
+        }
+      }
+      this.synced = true;
+      this.status = "open";
+      this.recheck();
+      this.emit();
+      this.onFirstSync();
+    } catch {
+      if (this.disposed) return;
+      this.storageError = "无法读取本地棋盘，请检查浏览器是否允许保存网站数据。";
+      this.status = "storage-error";
+      this.emit();
+    }
+  }
+
+  private async submitGuest(sub: Submitting) {
+    const { op, opId, tag } = sub;
+    const retryHistory = () => {
+      if (tag.kind === "undo") this.undoStack.push(tag.entry);
+      if (tag.kind === "redo") this.redoStack.push(tag.entry);
+    };
+    const reject = (message: string, conflicts?: PlacementResult["conflicts"]) => {
+      retryHistory();
+      this.onReject(opId, message, "BAD_STATE", conflicts);
+      return false;
+    };
+
+    const now = Date.now();
+    let line: Line;
+    if (op.kind === "place") {
+      const { text, o, x, y } = op;
+      line = { id: opId, text, o, x, y, authorId: GUEST_BOARD_ID, version: 1, createdAt: now, updatedAt: now, deleted: false };
+    } else {
+      const current = op.kind === "restore" ? this.guestDeleted.get(op.lineId) : this.lines.get(op.lineId);
+      if (!current || current.version !== op.baseVersion) return reject("这句诗已被改动，请重新选择");
+      line = { ...current, version: current.version + 1, updatedAt: now, deleted: op.kind === "delete" };
+      if (op.kind === "move") {
+        const { o, x, y, text = current.text } = op;
+        Object.assign(line, { o, x, y, text });
+      }
+    }
+    if (!line.deleted) {
+      if (!this.lines.has(line.id) && this.lines.size >= LIMITS.maxLinesPerBoard) return reject(REJECT_TEXT.ROOM_FULL);
+      const check = checkPlacement(line, this.grid, line.id);
+      if (!check.ok) return reject(reasonText(check.reason!), check.conflicts);
+    }
+
+    const seq = this.seq! + 1;
+    const lines = [...this.lines.values()].filter((l) => l.id !== line.id);
+    if (!line.deleted) lines.push(line);
+    try {
+      await saveGuestBoard(this.boardId, { seq, lastOpId: opId, lines });
+    } catch (error) {
+      if (this.disposed) return false;
+      if (error instanceof GuestBoardMissing) {
+        this.forgetRemovedBoard();
+        this.storageError = error.message;
+        this.status = "storage-error";
+        return reject(error.message);
+      }
+      if (error instanceof GuestBoardChanged) {
+        this.storageError = "本地棋盘已在其他页面更新，请重新读取后继续。";
+        this.status = "storage-error";
+        return reject("棋盘已更新，这次操作未保存");
+      }
+      return reject("无法保存操作，请检查浏览器存储空间后重试");
+    }
+    if (this.disposed) return false;
+    if (line.deleted) this.guestDeleted.set(line.id, line);
+    else this.guestDeleted.delete(line.id);
+    this.onAck(opId, seq, line);
+    return true;
+  }
+
+  private submit(sub: Submitting) {
+    this.submitting.set(sub.opId, sub);
+    if (this.guest) {
+      this.emit();
+      return this.submitGuest(sub);
+    }
+    this.send({ t: "op", opId: sub.opId, op: sub.op });
+    this.emit();
+    return true;
   }
 
   // ---------------- 消息处理 ----------------
 
+  private forgetRemovedBoard() {
+    this.boardDeleted = true;
+    clearBoardCache(this.roomId, this.boardId);
+  }
+
+  private updateRoomBoards(state: RoomBoards) {
+    const ids = new Set(state.boards.map((board) => board.id));
+    for (const id of this.knownBoardIds) {
+      if (id !== this.boardId && !ids.has(id)) clearBoardCache(this.roomId, id);
+    }
+    this.knownBoardIds = ids;
+    if (!ids.has(this.boardId)) this.forgetRemovedBoard();
+    if (state.activeBoardId !== this.boardId) this.markReconnecting();
+    this.onBoards(state);
+  }
+
   private applyLine(line: Line, settle = false, by: string | null = null) {
+    this.lastBoardEditAt = line.updatedAt;
     const prev = this.lines.get(line.id);
     if (prev) removeFromGrid(this.grid, prev);
     if (line.deleted) this.lines.delete(line.id);
@@ -320,6 +500,7 @@ export class RoomStore {
   private handle(msg: ServerMsg) {
     switch (msg.t) {
       case "welcome": {
+        this.updateRoomBoards(msg.boardState);
         if (msg.full) {
           this.lines = new Map(msg.lines.map((l) => [l.id, l]));
           this.grid = buildGrid(this.lines.values());
@@ -376,6 +557,9 @@ export class RoomStore {
       case "room":
         this.room = msg.room;
         this.emit();
+        break;
+      case "boards":
+        this.updateRoomBoards(msg.boardState);
         break;
       case "members":
         this.members = msg.members;
@@ -457,12 +641,14 @@ export class RoomStore {
   // ---------------- 待定诗句 ----------------
 
   canEditLine(line: Line) {
+    if (this.guest) return this.connected;
     if (!this.me || !this.room) return false;
     if (this.room.locked && this.me.role !== "owner") return false;
     return line.authorId === this.me.userId || this.me.role === "owner" || this.room.allowEditOthers;
   }
 
   get canPlace() {
+    if (this.guest) return this.connected;
     return !!this.me && !!this.room && (!this.room.locked || this.me.role === "owner");
   }
 
@@ -567,6 +753,7 @@ export class RoomStore {
   }
 
   private sendPresence(force = false) {
+    if (this.guest) return;
     const p = this.pending;
     const drag = this.dragging && p ? { text: p.text, o: p.o, x: p.x, y: p.y } : null;
     const now = Date.now();
@@ -591,7 +778,7 @@ export class RoomStore {
 
   commitPending() {
     const p = this.pending;
-    if (!p || p.status !== "edit") return;
+    if (!p || p.status !== "edit" || (this.guest && this.busy)) return;
     if (!this.connected) {
       this.onToast("正在重新连接，请稍候再放置", "error");
       return;
@@ -632,25 +819,26 @@ export class RoomStore {
     p.opId = opId;
     haptic("light");
     this.setDragging(false);
-    this.submitting.set(opId, { opId, op, tag: { kind: "normal" }, before, text: p.text });
-    this.send({ t: "op", opId, op });
-    this.emit();
+    void this.submit({ opId, op, tag: { kind: "normal" }, before, text: p.text });
   }
 
   deleteLine(line: Line) {
-    if (!this.connected) return this.onToast("正在重新连接，请稍候", "error");
+    if (!this.connected) {
+      this.onToast("正在重新连接，请稍候", "error");
+      return false;
+    }
+    if (this.guest && this.busy) return false;
     const op: Op = { kind: "delete", lineId: line.id, baseVersion: line.version };
     this.selected = null;
     haptic("light");
     const opId = newOpId();
-    this.submitting.set(opId, { opId, op, tag: { kind: "normal" }, before: stateOf(line), text: line.text });
-    this.send({ t: "op", opId, op });
-    this.emit();
+    return this.submit({ opId, op, tag: { kind: "normal" }, before: stateOf(line), text: line.text });
   }
 
   // ---------------- 撤销 / 重做 ----------------
 
   get busy() {
+    if (this.guest) return this.submitting.size > 0;
     return [...this.submitting.values()].some((s) => s.tag.kind !== "normal");
   }
 
@@ -681,9 +869,7 @@ export class RoomStore {
         break;
     }
     const opId = newOpId();
-    this.submitting.set(opId, { opId, op, tag: { kind: "undo", entry: e }, before: e.after, text: e.text });
-    this.send({ t: "op", opId, op });
-    this.emit();
+    void this.submit({ opId, op, tag: { kind: "undo", entry: e }, before: e.after, text: e.text });
   }
 
   redo() {
@@ -715,15 +901,13 @@ export class RoomStore {
     // 重做成功后需要恢复原始 before，用于再次撤销
     const original = this.originalBefore(e);
     const opId = newOpId();
-    this.submitting.set(opId, {
+    void this.submit({
       opId,
       op,
       tag: { kind: "redo", entry: { ...e, before: original } },
       before: base,
       text: e.text,
     });
-    this.send({ t: "op", opId, op });
-    this.emit();
   }
 
   /** 撤销记录被移入重做栈时 before 被替换为“撤销后的状态”；几何与原始 before 一致 */

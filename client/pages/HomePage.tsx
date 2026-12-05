@@ -1,9 +1,12 @@
-import { useEffect, useState } from "preact/hooks";
+import { useEffect, useRef, useState } from "preact/hooks";
 import { LIMITS, type Me, type RoomSummary } from "../../shared/protocol";
 import { api, errMsg } from "../api";
 import { navigate } from "../router";
 import { Sheet } from "../ui/Sheet";
 import { toast } from "../ui/Toast";
+import { LocalBoardsPanel } from "./LocalBoardsPage";
+
+export type ConnectionStatus = "checking" | "ready" | "offline" | "failed";
 
 type Lists = { owned: RoomSummary[]; joined: RoomSummary[]; deleted: RoomSummary[] };
 type Tab = keyof Lists;
@@ -21,27 +24,125 @@ function firstChar(name: string) {
   return Array.from(name)[0] ?? "诗";
 }
 
-export function HomePage(props: { user: Me; onLogout: () => void }) {
+export function HomePage(props: {
+  user: Me | null | undefined;
+  local: boolean;
+  connection: ConnectionStatus;
+  onLogout: () => void;
+  onRetry: () => void;
+}) {
+  const { user, local } = props;
+  const [account, setAccount] = useState(false);
+
+  function pickMode(event: MouseEvent, path: string) {
+    if (event.ctrlKey || event.metaKey || event.shiftKey || event.altKey) return;
+    event.preventDefault();
+    if (path !== location.pathname) navigate(path);
+  }
+
+  return (
+    <main class="page">
+      <div class="home-header">
+        <h1>诗词摊煎饼</h1>
+        {user && (
+          <button class="btn ghost small" onClick={() => setAccount(true)}>
+            {user.username} ▾
+          </button>
+        )}
+      </div>
+      <nav class="play-modes" aria-label="游玩方式">
+        <a href="/" aria-current={!local ? "page" : undefined} onClick={(event) => pickMode(event, "/")}>
+          联机房间
+        </a>
+        <a href="/guest" aria-current={local ? "page" : undefined} onClick={(event) => pickMode(event, "/guest")}>
+          本地棋盘
+        </a>
+      </nav>
+      <section hidden={local} aria-label="联机房间">
+        {user ? (
+          <RoomsPanel key={user.id} active={!local} connection={props.connection} onRetry={props.onRetry} />
+        ) : (
+          <div class="room-list" aria-label="房间列表">
+            {props.connection === "ready" ? (
+              <button class="btn primary block" onClick={() => navigate("/login")}>登录联机</button>
+            ) : (
+              <RoomConnectionInfo connection={props.connection} onRetry={props.onRetry} />
+            )}
+          </div>
+        )}
+      </section>
+      {local && <LocalBoardsPanel />}
+      {user && account && (
+        <AccountSheet
+          user={user}
+          onClose={() => setAccount(false)}
+          onLogout={() => {
+            setAccount(false);
+            props.onLogout();
+          }}
+        />
+      )}
+    </main>
+  );
+}
+
+function RoomListLoading({ label }: { label: string }) {
+  return (
+    <div class="center-fill room-list-loading" role="status" aria-label={label}>
+      <div class="loader" aria-hidden="true">
+        <span>摊</span>
+        <span>煎</span>
+        <span>饼</span>
+      </div>
+    </div>
+  );
+}
+
+function RoomConnectionInfo(props: { connection: Exclude<ConnectionStatus, "ready">; onRetry: () => void }) {
+  if (props.connection === "checking") return <RoomListLoading label="正在连接联机服务" />;
+  if (props.connection === "offline") {
+    return <div class="empty" role="status">当前离线，联网后可以查看房间。</div>;
+  }
+  return (
+    <div class="error" role="alert">
+      暂时无法连接服务器{" "}
+      <button class="btn small" onClick={props.onRetry}>重试联机</button>
+    </div>
+  );
+}
+
+function RoomsPanel(props: { active: boolean; connection: ConnectionStatus; onRetry: () => void }) {
   const [lists, setLists] = useState<Lists | null>(null);
   const [error, setError] = useState("");
   const [tab, setTab] = useState<Tab>(() => (sessionStorage.getItem("jb:tab") as Tab) || "owned");
   const [creating, setCreating] = useState(false);
-  const [account, setAccount] = useState(false);
+  const request = useRef<AbortController>();
+  const ready = props.connection === "ready";
+  const enabled = props.active && ready;
 
-  const load = () =>
-    api<Lists>("/api/rooms")
-      .then((r) => {
-        setLists(r);
-        setError("");
-      })
-      .catch((e) => setError(errMsg(e)));
+  async function load() {
+    request.current?.abort();
+    const controller = new AbortController();
+    request.current = controller;
+    setError("");
+    try {
+      const result = await api<Lists>("/api/rooms", { signal: controller.signal });
+      if (!controller.signal.aborted) setLists(result);
+    } catch (error) {
+      if (!controller.signal.aborted) setError(errMsg(error));
+    }
+  }
 
   useEffect(() => {
-    load();
+    if (!enabled) return;
+    void load();
     const onVis = () => document.visibilityState === "visible" && load();
     document.addEventListener("visibilitychange", onVis);
-    return () => document.removeEventListener("visibilitychange", onVis);
-  }, []);
+    return () => {
+      request.current?.abort();
+      document.removeEventListener("visibilitychange", onVis);
+    };
+  }, [enabled]);
 
   const pickTab = (t: Tab) => {
     setTab(t);
@@ -61,15 +162,8 @@ export function HomePage(props: { user: Me; onLogout: () => void }) {
   const items = lists?.[tab] ?? [];
 
   return (
-    <div class="page">
-      <div class="home-header">
-        <h1>诗词摊煎饼</h1>
-        <button class="btn ghost small" onClick={() => setAccount(true)}>
-          {props.user.username} ▾
-        </button>
-      </div>
-
-      <button class="btn primary block" onClick={() => setCreating(true)}>
+    <>
+      <button class="btn primary block" disabled={!ready} onClick={() => setCreating(true)}>
         ＋ 新建房间
       </button>
 
@@ -85,33 +179,23 @@ export function HomePage(props: { user: Me; onLogout: () => void }) {
         </button>
       </div>
 
-      {error && (
-        <div class="error">
-          {error}{" "}
-          <a href="#" onClick={(e) => (e.preventDefault(), load())}>
-            重试
-          </a>
-        </div>
-      )}
-      {!lists && !error && (
-        <div class="center-fill" style={{ minHeight: 160 }}>
-          <div class="loader">
-            <span>摊</span>
-            <span>煎</span>
-            <span>饼</span>
+      <div class="room-list" aria-label="房间列表">
+        {props.connection !== "ready" && <RoomConnectionInfo connection={props.connection} onRetry={props.onRetry} />}
+        {ready && error && (
+          <div class="error" role="alert">
+            {error}{" "}
+            <button class="btn small" onClick={() => void load()}>重试</button>
           </div>
-        </div>
-      )}
-      {lists && items.length === 0 && (
-        <div class="empty">
-          {tab === "owned" && "还没有房间，新建一个，邀请朋友一起摊吧"}
-          {tab === "joined" && "还没有加入别人的房间。打开朋友分享的邀请链接即可加入"}
-          {tab === "deleted" && `删除的房间会在这里保留 ${LIMITS.purgeDays} 天，期间可以恢复`}
-        </div>
-      )}
-
-      <div class="room-list" key={tab}>
-        {items.map((r, i) =>
+        )}
+        {ready && !lists && !error && <RoomListLoading label="正在加载房间列表" />}
+        {ready && lists && items.length === 0 && (
+          <div class="empty">
+            {tab === "owned" && "还没有房间，新建一个，邀请朋友一起摊吧"}
+            {tab === "joined" && "还没有加入别人的房间。打开朋友分享的邀请链接即可加入"}
+            {tab === "deleted" && `删除的房间会在这里保留 ${LIMITS.purgeDays} 天，期间可以恢复`}
+          </div>
+        )}
+        {ready && items.map((r, i) =>
           tab === "deleted" ? (
             <div class="room-card" key={r.id} style={{ animationDelay: `${Math.min(i, 10) * 40}ms` }}>
               <div class="seal" style={{ background: "#9b8f82" }}>
@@ -148,7 +232,7 @@ export function HomePage(props: { user: Me; onLogout: () => void }) {
         )}
       </div>
 
-      <details class="card rules" style={{ marginTop: 24, boxShadow: "none" }}>
+      {ready && <details class="card rules" style={{ marginTop: 24, boxShadow: "none" }}>
         <summary style={{ fontWeight: 600 }}>玩法说明</summary>
         <p>· 在房间里输入一句诗，拖到盘面上放下。诗句可以横排或竖排。</p>
         <p>· 新句中的字可以和盘面上相同的字共用一格，横竖都行，也可以同时与多句、在多处重合；与不同的字重叠则不能放下。</p>
@@ -157,9 +241,9 @@ export function HomePage(props: { user: Me; onLogout: () => void }) {
         <p>· 长按诗句可以拿起移动、旋转或删除；长按某个字可以“以此字接句”；长按空白处可以在此写一句。</p>
         <p>· 写诗时，输入框旁的「提示」开关打开后，会按已输入的字从诗词库里列出可能的诗句，点一下即可填入。</p>
         <p>· 单指拖动盘面，双指缩放。</p>
-      </details>
+      </details>}
 
-      {creating && (
+      {ready && creating && (
         <CreateRoomSheet
           onClose={() => setCreating(false)}
           onCreated={(id) => {
@@ -168,8 +252,7 @@ export function HomePage(props: { user: Me; onLogout: () => void }) {
           }}
         />
       )}
-      {account && <AccountSheet user={props.user} onClose={() => setAccount(false)} onLogout={props.onLogout} />}
-    </div>
+    </>
   );
 }
 

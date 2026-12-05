@@ -1,7 +1,8 @@
-// 诗句提示：根据输入框里的字，在输入框下方列出可能想写的诗句
+// 诗句提示：根据输入框里的字列出可能想写的诗句
 import { useEffect, useRef, useState } from "preact/hooks";
 import type { PoemSuggestion } from "../../shared/protocol";
 import { haptic } from "../ui/motion";
+import { suggestGuestPoems } from "./guest-poems";
 
 const HAN = /^\p{Script=Han}$/u;
 const PREF_KEY = "jb:suggest";
@@ -9,12 +10,22 @@ const cache = new Map<string, PoemSuggestion[]>();
 
 /** 提示开关（默认开启，记在本机） */
 export function useSuggestPref(): [boolean, (on: boolean) => void] {
-  const [on, setOn] = useState(() => localStorage.getItem(PREF_KEY) !== "0");
+  const [on, setOn] = useState(() => {
+    try {
+      return localStorage.getItem(PREF_KEY) !== "0";
+    } catch {
+      return true;
+    }
+  });
   return [
     on,
     (v: boolean) => {
-      localStorage.setItem(PREF_KEY, v ? "1" : "0");
       setOn(v);
+      try {
+        localStorage.setItem(PREF_KEY, v ? "1" : "0");
+      } catch {
+        // 设置在当前页面依然生效。
+      }
     },
   ];
 }
@@ -58,6 +69,7 @@ async function fetchSuggest(q: string, must: string, signal: AbortSignal): Promi
 }
 
 export function PoemSuggest(props: {
+  guest: boolean;
   text: string;
   /** 接字时必须包含的字 */
   must: string | null;
@@ -79,7 +91,7 @@ export function PoemSuggest(props: {
   useEffect(() => {
     if (!active) return;
     const key = `${q}|${must}`;
-    const cached = cache.get(key);
+    const cached = props.guest ? undefined : cache.get(key);
     if (cached) {
       setItems(cached);
       setShownKey(key);
@@ -89,8 +101,12 @@ export function PoemSuggest(props: {
     const ctrl = new AbortController();
     const timer = setTimeout(() => {
       setLoading(true);
-      fetchSuggest(q, must, ctrl.signal)
+      const request = props.guest
+        ? suggestGuestPoems(q, must)
+        : fetchSuggest(q, must, ctrl.signal);
+      request
         .then((r) => {
+          if (ctrl.signal.aborted) return;
           setItems(r);
           setShownKey(key);
           setFailed(false);
@@ -102,7 +118,7 @@ export function PoemSuggest(props: {
       clearTimeout(timer);
       ctrl.abort();
     };
-  }, [q, must, active]);
+  }, [q, must, active, props.guest]);
 
   // 换了一批结果时滚回顶部
   useEffect(() => {

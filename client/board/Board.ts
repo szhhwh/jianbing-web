@@ -158,6 +158,10 @@ export class Board {
     this.unsubs.forEach((u) => u());
     cancelAnimationFrame(this.raf);
     cancelAnimationFrame(this.autoRaf);
+    if (this.camSaveTimer) {
+      clearTimeout(this.camSaveTimer);
+      this.saveCam();
+    }
     this.clearHold();
     this.canvas.removeEventListener("pointerdown", this.onDown);
     this.canvas.removeEventListener("pointermove", this.onMove);
@@ -208,7 +212,7 @@ export class Board {
   // ---------------- 相机 ----------------
 
   private get camKey() {
-    return `jb:cam:${this.store.roomId}`;
+    return `jb:cam:${this.store.storageId}`;
   }
 
   private loadCam() {
@@ -221,7 +225,11 @@ export class Board {
   }
 
   get hasSavedCam() {
-    return localStorage.getItem(this.camKey) !== null;
+    try {
+      return localStorage.getItem(this.camKey) !== null;
+    } catch {
+      return false;
+    }
   }
 
   private camChanged() {
@@ -229,12 +237,17 @@ export class Board {
     if (this.camSaveTimer) return;
     this.camSaveTimer = setTimeout(() => {
       this.camSaveTimer = null;
-      try {
-        localStorage.setItem(this.camKey, JSON.stringify(this.cam));
-      } catch {
-        // ignore
-      }
+      this.saveCam();
     }, 500);
+  }
+
+  private saveCam() {
+    if (this.store.boardDeleted) return;
+    try {
+      localStorage.setItem(this.camKey, JSON.stringify(this.cam));
+    } catch {
+      // ignore
+    }
   }
 
   private stopCamMotion() {
@@ -385,6 +398,8 @@ export class Board {
   }
 
   private onDown = (e: PointerEvent) => {
+    // 防止触摸结束后的模拟鼠标事件把焦点从长按打开的输入框移走。
+    if (e.pointerType === "touch") e.preventDefault();
     const pt = this.local(e);
     this.canvas.setPointerCapture(e.pointerId);
     this.pointers.set(e.pointerId, pt);

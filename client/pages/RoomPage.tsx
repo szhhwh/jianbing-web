@@ -1,37 +1,44 @@
+import { flushSync } from "preact/compat";
 import { useEffect, useReducer, useRef, useState } from "preact/hooks";
-import type { Line, Me } from "../../shared/protocol";
+import type { Line, RoomBoards } from "../../shared/protocol";
 import { axisOf, flipped, normalizeText, rotated, step, type Orientation } from "../../shared/rules";
 import { api, ApiError, errMsg } from "../api";
 import { Board, type CellInfo } from "../board/Board";
+import { GUEST_BOARD_ID } from "../room/guest-board";
 import { ORIENT_LABEL, OrientSeg } from "../room/OrientSeg";
 import { PoemSuggest, SuggestToggle, useSuggestPref } from "../room/PoemSuggest";
 import { RoomStore, reasonText } from "../room/store";
+import { trackViewportOcclusion } from "../room/viewport";
 import { navigate } from "../router";
 import { haptic } from "../ui/motion";
 import { toast } from "../ui/Toast";
 import { RoomSettingsSheet } from "./RoomSettings";
+import { RoomBoardsSheet } from "./RoomBoardsSheet";
 
 type Phase =
   | { k: "loading" }
   | { k: "join"; name: string; ownerName: string; memberCount: number }
   | { k: "error"; msg: string }
-  | { k: "ready" };
+  | { k: "ready"; boardState: RoomBoards };
 
-export function RoomPage(props: { roomId: string; inviteCode: string | null; user: Me }) {
+type BoardsPanel = "closed" | "list" | "manage";
+
+export function RoomPage(props: { roomId: string; inviteCode: string | null }) {
   const { roomId, inviteCode } = props;
   const [phase, setPhase] = useState<Phase>({ k: "loading" });
   const [busy, setBusy] = useState(false);
+  const [boardsPanel, setBoardsPanel] = useState<BoardsPanel>("closed");
 
-  const enter = () => {
+  const enter = async () => {
+    const { boardState } = await api<{ boardState: RoomBoards }>(`/api/rooms/${roomId}`);
     if (location.search) history.replaceState(null, "", `/r/${roomId}`);
-    setPhase({ k: "ready" });
+    setPhase({ k: "ready", boardState });
   };
 
   useEffect(() => {
     (async () => {
       try {
-        await api(`/api/rooms/${roomId}`);
-        enter();
+        await enter();
       } catch (e) {
         if (e instanceof ApiError && e.status === 403 && inviteCode) {
           try {
@@ -52,7 +59,7 @@ export function RoomPage(props: { roomId: string; inviteCode: string | null; use
     try {
       await api(`/api/rooms/${roomId}/join`, { body: { code: inviteCode } });
       haptic("success");
-      enter();
+      await enter();
     } catch (e) {
       toast(errMsg(e), "error");
       setBusy(false);
@@ -101,7 +108,23 @@ export function RoomPage(props: { roomId: string; inviteCode: string | null; use
         </div>
       </div>
     );
-  return <RoomView roomId={roomId} user={props.user} />;
+  return (
+    <RoomView
+      key={phase.boardState.activeBoardId}
+      roomId={roomId}
+      boardId={phase.boardState.activeBoardId}
+      online={{
+        boardState: phase.boardState,
+        onBoards: (boardState) => setPhase({ k: "ready", boardState }),
+        panel: boardsPanel,
+        onPanel: setBoardsPanel,
+      }}
+    />
+  );
+}
+
+export function GuestPage({ boardId }: { boardId: string }) {
+  return <RoomView roomId={GUEST_BOARD_ID} boardId={boardId} />;
 }
 
 type Target =
@@ -111,15 +134,27 @@ type Target =
 
 const TIP_KEY = "jb:tip:select";
 
-function RoomView(props: { roomId: string; user: Me }) {
+function RoomView(props: {
+  roomId: string;
+  boardId: string;
+  online?: {
+    boardState: RoomBoards;
+    onBoards: (state: RoomBoards) => void;
+    panel: BoardsPanel;
+    onPanel: (panel: BoardsPanel) => void;
+  };
+}) {
+  const roomRef = useRef<HTMLDivElement>(null);
+  const composerRef = useRef<HTMLDivElement>(null);
   const canvasRef = useRef<HTMLCanvasElement>(null);
   const topRef = useRef<HTMLDivElement>(null);
   const barRef = useRef<HTMLDivElement>(null);
   const selRef = useRef<HTMLDivElement>(null);
   const inputRef = useRef<HTMLInputElement>(null);
   const storeRef = useRef<RoomStore | null>(null);
-  if (!storeRef.current) storeRef.current = new RoomStore(props.roomId);
+  if (!storeRef.current) storeRef.current = new RoomStore(props.roomId, props.boardId);
   const store = storeRef.current;
+  if (props.online) store.onBoards = props.online.onBoards;
   const boardRef = useRef<Board | null>(null);
   const [, force] = useReducer((x: number) => x + 1, 0);
 
@@ -138,6 +173,7 @@ function RoomView(props: { roomId: string; user: Me }) {
 
   useEffect(() => {
     document.body.classList.add("room-mode");
+    const stopTrackingViewport = trackViewportOcclusion(roomRef.current!, composerRef.current!);
     store.onToast = (m, k) => toast(m, k);
     const board = new Board(canvasRef.current!, store, {
       onTap: (info) => handleTap(info),
@@ -158,9 +194,13 @@ function RoomView(props: { roomId: string; user: Me }) {
     const unsub = store.subscribe(() => force(0));
     const unsubLine = store.onLine((e) => {
       // 第一次落子后提示“轻点诗句可编辑”
-      if (e.settle && !e.prev && !localStorage.getItem(TIP_KEY)) {
+      if (!e.settle || e.prev) return;
+      try {
+        if (localStorage.getItem(TIP_KEY)) return;
         localStorage.setItem(TIP_KEY, "1");
         setTimeout(() => toast("轻点盘面上的诗句，可以移动、改字或删除"), 700);
+      } catch {
+        // 无法保存提示状态时跳过。
       }
     });
     store.connect();
@@ -171,6 +211,7 @@ function RoomView(props: { roomId: string; user: Me }) {
     window.addEventListener("offline", pause);
     window.addEventListener("focus", wake);
     return () => {
+      stopTrackingViewport?.();
       unsub();
       unsubLine();
       document.removeEventListener("visibilitychange", wake);
@@ -220,23 +261,22 @@ function RoomView(props: { roomId: string; user: Me }) {
       toast("房间已被房主锁定", "error");
       return;
     }
-    setHideSuggestFor(t?.kind === "edit" ? t.original : "");
-    if (t?.kind === "edit") {
-      setText(t.original);
-    } else if (targetRef.current?.kind === "edit") {
-      setText(store.getDraft());
-    }
-    setTarget(t);
-    setInputErr("");
-    setComposerOpen(true);
-    store.clearSelection();
+    // iOS 需要在触发输入的同一次用户手势中聚焦，才能唤起键盘。
+    flushSync(() => {
+      setHideSuggestFor(t?.kind === "edit" ? t.original : "");
+      if (t?.kind === "edit") {
+        setText(t.original);
+      } else if (targetRef.current?.kind === "edit") {
+        setText(store.getDraft());
+      }
+      setTarget(t);
+      setInputErr("");
+      setComposerOpen(true);
+      store.clearSelection();
+    });
+    inputRef.current?.focus({ preventScroll: true });
+    if (t?.kind === "edit") inputRef.current?.select();
     if (t && t.kind !== "edit") boardRef.current?.focusCell(t.x, t.y);
-    setTimeout(() => {
-      const el = inputRef.current;
-      if (!el) return;
-      el.focus();
-      if (t?.kind === "edit") el.select();
-    }, 40);
   }
 
   function closeComposer() {
@@ -354,8 +394,8 @@ function RoomView(props: { roomId: string; user: Me }) {
     }
   }
 
-  function deleteLine(line: Line) {
-    store.deleteLine(line);
+  async function deleteLine(line: Line) {
+    if (!(await store.deleteLine(line))) return;
     toast(`已删除「${line.text}」`, "info", {
       label: "撤销",
       run: () => {
@@ -369,41 +409,50 @@ function RoomView(props: { roomId: string; user: Me }) {
   const p = store.pending;
   const check = store.pendingCheck;
   const room = store.room;
+  const boardName = props.online?.boardState.boards.find((board) => board.id === store.boardId)?.name;
   const onlineCount = store.online.size;
   const status = store.status;
   const connecting = status === "connecting" || status === "reconnecting";
+  const storageFailed = status === "storage-error";
   const selLine = store.selected ? store.lines.get(store.selected.lineId) : undefined;
   const selCh = store.selected ? store.grid.get(`${store.selected.x},${store.selected.y}`)?.ch : undefined;
 
   const roomView = (
-    <div class="room" inert={connecting}>
+    <div class="room" ref={roomRef} inert={connecting || storageFailed}>
       <canvas ref={canvasRef} class="board-canvas" />
 
       <div class="topbar" ref={topRef}>
-        <button class="icon-btn" aria-label="返回" onClick={() => navigate("/")}>
+        <button class="icon-btn" aria-label="返回" onClick={() => navigate(store.guest ? "/guest" : "/")}>
           ←
         </button>
-        <button class="room-title" onClick={() => setSettings(true)}>
-          <div class="t">{room?.name ?? "　"}</div>
-          <div class="s">
-            <span key={`dot-${onlineCount}`} class={`dot ${status === "open" ? "live" : "off"}`} />
-            {status === "open" ? (
-              <>
-                <span key={`on-${onlineCount}`} class="bump">
-                  {onlineCount}
-                </span>
-                人在线 ·
-                <span key={`n-${store.lines.size}`} class="bump">
-                  {store.lines.size}
-                </span>
-                句
-              </>
-            ) : (
-              "连接中"
-            )}
-            {room?.locked ? " · 已锁定" : ""}
+        {store.guest ? (
+          <div class="room-title">
+            <div class="t">{store.guestBoardName}</div>
+            <div class="s">仅此浏览器保存 · {store.lines.size} 句</div>
           </div>
-        </button>
+        ) : (
+          <button class="room-title" onClick={() => props.online?.onPanel("list")} aria-haspopup="dialog">
+            <div class="t">{room?.name ?? "　"}</div>
+            <div class="s">
+              <span class="board-name">{boardName} ▾</span>
+              {status === "open" ? (
+                <>
+                  <span key={`on-${onlineCount}`} class="bump">
+                    {onlineCount}
+                  </span>
+                  人 ·
+                  <span key={`n-${store.lines.size}`} class="bump">
+                    {store.lines.size}
+                  </span>
+                  句
+                </>
+              ) : (
+                "连接中"
+              )}
+              {room?.locked ? " · 已锁定" : ""}
+            </div>
+          </button>
+        )}
         <button
           class="icon-btn spin-ccw"
           aria-label="撤销"
@@ -423,9 +472,11 @@ function RoomView(props: { roomId: string; user: Me }) {
         <button class="icon-btn" aria-label="全览" onClick={() => boardRef.current?.fitAll()}>
           ⤢
         </button>
-        <button class="icon-btn" aria-label="房间设置" onClick={() => setSettings(true)}>
-          ⋯
-        </button>
+        {!store.guest && (
+          <button class="icon-btn" aria-label="房间设置" onClick={() => setSettings(true)}>
+            ⋯
+          </button>
+        )}
       </div>
 
       {store.synced && store.lines.size === 0 && !p && (
@@ -543,7 +594,7 @@ function RoomView(props: { roomId: string; user: Me }) {
         </div>
       )}
 
-      <div class={`composer ${composerOpen ? "open" : ""}`}>
+      <div class="composer" ref={composerRef}>
         {composerOpen ? (
           <div class="composer-panel" key="panel">
             {target && (
@@ -554,46 +605,15 @@ function RoomView(props: { roomId: string; user: Me }) {
                     ? `接「${target.ch}」字：句中须含有此字`
                     : `改字：「${target.original}」，位置不变`}
                 {target.kind !== "edit" && (
-                  <button onClick={() => setTarget(null)} aria-label="清除位置">
+                  <button onPointerDown={(e) => e.preventDefault()} onClick={() => setTarget(null)} aria-label="清除位置">
                     ✕
                   </button>
                 )}
               </div>
             )}
-            <div class="composer-row">
-              <input
-                ref={inputRef}
-                class={`input ${inputErr ? "shake" : ""}`}
-                key={inputErr ? `err-${inputErr}` : "input"}
-                value={text}
-                enterKeyHint="done"
-                autocomplete="off"
-                placeholder={target?.kind === "align" ? `含「${target.ch}」的一句诗` : "写一句诗"}
-                onInput={(e) => {
-                  setText(e.currentTarget.value);
-                  if (target?.kind !== "edit") store.setDraft(e.currentTarget.value);
-                  setInputErr("");
-                }}
-                onKeyDown={(e) => {
-                  if (e.key === "Enter" && !e.isComposing && e.keyCode !== 229) {
-                    e.preventDefault();
-                    generate();
-                  }
-                }}
-              />
-              <SuggestToggle on={suggestOn} onChange={setSuggestOn} />
-              {!target || target.kind === "cell" ? (
-                <OrientSeg
-                  o={orient}
-                  onPick={(a) => {
-                    haptic("light");
-                    setOrient(axisOf(orient) === a ? flipped(orient) : rotated(orient));
-                  }}
-                />
-              ) : null}
-            </div>
             {suggestOn && (
               <PoemSuggest
+                guest={store.guest}
                 text={text}
                 must={target?.kind === "align" ? target.ch : null}
                 hideFor={hideSuggestFor}
@@ -602,18 +622,51 @@ function RoomView(props: { roomId: string; user: Me }) {
                   setHideSuggestFor(t);
                   if (target?.kind !== "edit") store.setDraft(t);
                   setInputErr("");
-                  inputRef.current?.focus();
+                  inputRef.current?.focus({ preventScroll: true });
                 }}
               />
             )}
-            {inputErr && <div class="error">{inputErr}</div>}
-            <div class="composer-foot">
-              <button class="btn small ghost" onClick={closeComposer}>
-                收起
-              </button>
-              <button class="btn small primary" onClick={generate} disabled={!text.trim()}>
-                {target?.kind === "edit" ? "预览修改" : "生成活字"}
-              </button>
+            {inputErr && <div class="error" role="alert">{inputErr}</div>}
+            <div class="composer-controls" key="controls">
+              <div class="composer-row">
+                <input
+                  ref={inputRef}
+                  class={`input ${inputErr ? "shake" : ""}`}
+                  value={text}
+                  enterKeyHint="done"
+                  autocomplete="off"
+                  placeholder={target?.kind === "align" ? `含「${target.ch}」的一句诗` : "写一句诗"}
+                  onInput={(e) => {
+                    setText(e.currentTarget.value);
+                    if (target?.kind !== "edit") store.setDraft(e.currentTarget.value);
+                    setInputErr("");
+                  }}
+                  onKeyDown={(e) => {
+                    if (e.key === "Enter" && !e.isComposing && e.keyCode !== 229) {
+                      e.preventDefault();
+                      generate();
+                    }
+                  }}
+                />
+                <SuggestToggle on={suggestOn} onChange={setSuggestOn} />
+                {!target || target.kind === "cell" ? (
+                  <OrientSeg
+                    o={orient}
+                    onPick={(a) => {
+                      haptic("light");
+                      setOrient(axisOf(orient) === a ? flipped(orient) : rotated(orient));
+                    }}
+                  />
+                ) : null}
+              </div>
+              <div class="composer-foot">
+                <button class="btn small ghost" onPointerDown={(e) => e.preventDefault()} onClick={closeComposer}>
+                  收起
+                </button>
+                <button class="btn small primary" onPointerDown={(e) => e.preventDefault()} onClick={generate} disabled={!text.trim()}>
+                  {target?.kind === "edit" ? "预览修改" : "生成活字"}
+                </button>
+              </div>
             </div>
           </div>
         ) : (
@@ -641,20 +694,41 @@ function RoomView(props: { roomId: string; user: Me }) {
       )}
 
       {settings && room && <RoomSettingsSheet store={store} onClose={() => setSettings(false)} />}
+      {props.online && props.online.panel !== "closed" && status === "open" && (
+        <RoomBoardsSheet
+          roomId={store.roomId}
+          state={props.online.boardState}
+          owner={store.me?.role === "owner"}
+          managing={props.online.panel === "manage"}
+          onManage={(manage) => props.online?.onPanel(manage ? "manage" : "list")}
+          activeLineCount={store.lines.size}
+          activeEditedAt={store.lastBoardEditAt}
+          onClose={() => props.online?.onPanel("closed")}
+        />
+      )}
     </div>
   );
 
   return (
     <>
       {roomView}
-      {connecting && (
+      {(connecting || storageFailed) && (
         <div class="connection-screen">
           <div>
-            <p role="status">
-              <span class="spinner" /> {store.synced ? "房间连接已断开，正在重连…" : "正在连接房间…"}
-            </p>
-            <button class="btn" onClick={() => navigate("/")}>
-              返回首页
+            {storageFailed ? (
+              <p role="alert">{store.storageError}</p>
+            ) : (
+              <p role="status">
+                <span class="spinner" /> {store.guest ? "正在读取本地棋盘…" : store.synced ? "房间连接已断开，正在重连…" : "正在连接房间…"}
+              </p>
+            )}
+            {storageFailed && (
+              <button class="btn primary" onClick={() => store.connect()}>
+                重新读取
+              </button>
+            )}{" "}
+            <button class="btn" onClick={() => navigate(store.guest ? "/guest" : "/")}>
+              {store.guest ? "返回本地棋盘" : "返回首页"}
             </button>
           </div>
         </div>
