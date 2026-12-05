@@ -28,5 +28,24 @@
   "triggers": { "crons": ["17 19 * * *"] },
   "routes": [{ "pattern": "jianbing.lionhao.top", "custom_domain": true }],
   "workers_dev": false,
+  "previews": {
+    "d1_databases": [
+      {
+        "binding": "DB",
+        "database_name": "jianbing-dev",
+        "database_id": "e3c02666-5db9-410b-8074-a85cc1d80f3b",
+        "migrations_dir": "migrations"
+      },
+      {
+        "binding": "POEMS",
+        "database_name": "jianbing-poems-dev",
+        "database_id": "f4eec7b8-5e9e-47fe-8aad-07d275c8cb91",
+        "migrations_dir": "migrations-poems"
+      }
+    ],
+    "durable_objects": {
+      "bindings": [{ "name": "ROOM", "class_name": "RoomDO" }]
+    }
+  },
   "observability": { "enabled": true }
 }
