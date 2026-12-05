@@ -1198,6 +1198,70 @@ a {
   animation: fade 0.3s ease;
 }
 
+/* 方向切换：再点当前轴反向 */
+.orient-seg button {
+  width: 48px;
+  min-width: 48px;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  gap: 1px;
+}
+.orient-seg .seg-thumb {
+  width: 48px;
+}
+.orient-seg .seg-thumb.v {
+  transform: translateX(48px);
+}
+.orient-seg .dir {
+  display: inline-block;
+  font-style: normal;
+  font-family: system-ui, sans-serif;
+  font-size: 12px;
+  width: 0;
+  opacity: 0;
+  transform: scale(0.4);
+  transition:
+    opacity 0.2s ease,
+    width 0.2s ease,
+    transform 0.38s cubic-bezier(0.3, 1.5, 0.5, 1);
+}
+.orient-seg .dir.show {
+  width: 12px;
+  opacity: 0.75;
+  transform: none;
+}
+.orient-seg .dir.show.rev {
+  transform: rotate(180deg);
+  color: var(--accent);
+  opacity: 1;
+}
+.bar-inner .orient-seg.dark {
+  background: rgba(255, 255, 255, 0.1);
+  border-radius: 11px;
+  padding: 3px;
+}
+.bar-inner .orient-seg.dark button {
+  width: 48px;
+  min-width: 48px;
+  height: 36px;
+  padding: 0;
+  background: transparent;
+  color: rgba(255, 255, 255, 0.7);
+  font-family: var(--kai);
+  font-size: 17px;
+}
+.bar-inner .orient-seg.dark button.on {
+  color: #fff;
+}
+.bar-inner .orient-seg.dark .seg-thumb {
+  background: rgba(255, 255, 255, 0.2);
+  box-shadow: none;
+}
+.bar-inner .orient-seg.dark .dir.show.rev {
+  color: #ffb9a8;
+}
+
 /* 诗句提示 */
 .sg-toggle {
   flex: none;

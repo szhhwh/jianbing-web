@@ -178,6 +178,41 @@ describe("房间与联机", () => {
     [a, b, c, d].forEach((x) => x.ws.close());
   });
 
+  it("反向排布、同向重合与完全重合", async () => {
+    const { owner, roomId } = await setupRoom();
+    const a = await connect(roomId, owner.cookie);
+    await a.next("welcome");
+    a.send({ t: "op", opId: "r1", op: { kind: "place", text: "未解忆长安", o: "h", x: 0, y: 0 } });
+    const l1 = (await a.next("ack", (m) => m.opId === "r1")).line;
+    // 同向在“长安”处重合
+    a.send({ t: "op", opId: "r2", op: { kind: "place", text: "长安一片月", o: "h", x: 3, y: 0 } });
+    await a.next("ack", (m) => m.opId === "r2");
+    // 完全重合被拒
+    a.send({ t: "op", opId: "r3", op: { kind: "place", text: "未解忆长安", o: "h", x: 0, y: 0 } });
+    expect((await a.next("reject", (m) => m.opId === "r3")).reason).toBe("DUPLICATE");
+    // 整句落在旧句之内被拒
+    a.send({ t: "op", opId: "r3b", op: { kind: "place", text: "忆长", o: "h", x: 2, y: 0 } });
+    expect((await a.next("reject", (m) => m.opId === "r3b")).reason).toBe("CONTAINED");
+    // 等令牌桶回填（每秒 3 次，突发 6 次）
+    await new Promise((r) => setTimeout(r, 800));
+    // 从下到上：“月明”的“月”落在 (7,0)
+    a.send({ t: "op", opId: "r4", op: { kind: "place", text: "月明", o: "vr", x: 7, y: 0 } });
+    expect((await a.next("ack", (m) => m.opId === "r4")).line.o).toBe("vr");
+    // 移动并反向：从右到左
+    a.send({ t: "op", opId: "r5", op: { kind: "move", lineId: l1.id, baseVersion: 1, o: "hr", x: 8, y: 2 } });
+    expect((await a.next("ack", (m) => m.opId === "r5")).line.o).toBe("hr");
+    // 非法方向被忽略：随后同位置的合法放置不会被判为完全重合
+    a.send({ t: "op", opId: "r6", op: { kind: "place", text: "春风", o: "x", x: 0, y: 9 } });
+    a.send({ t: "op", opId: "r7", op: { kind: "place", text: "春风", o: "h", x: 0, y: 9 } });
+    await a.next("ack", (m) => m.opId === "r7");
+    // 重连后方向保留
+    const b = await connect(roomId, owner.cookie);
+    const w = await b.next("welcome");
+    expect(w.lines.find((l) => l.id === l1.id)!.o).toBe("hr");
+    a.ws.close();
+    b.ws.close();
+  });
+
   it("改字：同位置换文字，冲突则拒绝", async () => {
     const { owner, roomId } = await setupRoom();
     const a = await connect(roomId, owner.cookie);

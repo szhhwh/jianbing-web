@@ -1,5 +1,5 @@
 // 无限画布盘面：Canvas 渲染 + 相机 + 手势状态机 + 动效。
-import { cellsOf, charsOf, lineBounds, step, type Orientation } from "../../shared/rules";
+import { axisOf, cellsOf, isReversed, charsOf, lineBounds, step, type Orientation } from "../../shared/rules";
 import type { Line } from "../../shared/protocol";
 import type { LineEvent, Pending, RoomStore } from "../room/store";
 import { clamp01, ease, haptic, reducedMotion } from "../ui/motion";
@@ -191,7 +191,7 @@ export class Board {
       // 新形成的交叉
       for (const c of cellsOf(next)) {
         const cell = this.store.grid.get(`${c.x},${c.y}`);
-        if (cell?.h && cell?.v) this.cellRipples.push({ x: c.x, y: c.y, start: now + (settle ? 80 : 300) });
+        if (cell && cell.ids.length > 1) this.cellRipples.push({ x: c.x, y: c.y, start: now + (settle ? 80 : 300) });
       }
     }
     if (other && by) {
@@ -520,7 +520,7 @@ export class Board {
           return;
         }
         const line =
-          lines.length === 1 ? lines[0] : lines.find((l) => l.o === (Math.abs(dx) > Math.abs(dy) ? "h" : "v"))!;
+          lines.length === 1 ? lines[0] : (lines.find((l) => axisOf(l.o) === (Math.abs(dx) > Math.abs(dy) ? "h" : "v")) ?? lines[0]);
         if (this.store.pending) {
           this.cb.onMessage("请先放置或取消当前的诗句");
           this.mode = "done";
@@ -736,6 +736,20 @@ export class Board {
         ctx.lineWidth = 1;
         ctx.stroke();
       }
+      // 反向排布：在首字外侧画一个小箭头，提示阅读方向
+      if (isReversed(l.o) && s >= 16) {
+        const [dx, dy] = step(l.o);
+        const c = this.toScreen((l.x + 0.5) * CELL, (l.y + 0.5) * CELL);
+        const tip = { x: c.x - dx * s * 0.355, y: c.y - dy * s * 0.355 };
+        const len = s * 0.1;
+        ctx.beginPath();
+        ctx.moveTo(tip.x, tip.y);
+        ctx.lineTo(tip.x - dx * len - dy * len, tip.y - dy * len - dx * len);
+        ctx.lineTo(tip.x - dx * len + dy * len, tip.y - dy * len + dx * len);
+        ctx.closePath();
+        ctx.fillStyle = hi ? `rgba(${COLORS.accent}, 0.9)` : `hsla(${hue}, 38%, 36%, 0.55)`;
+        ctx.fill();
+      }
     }
     ctx.globalAlpha = 1;
 
@@ -771,12 +785,12 @@ export class Board {
         const k = `${c.x},${c.y}`;
         if (drawn.has(k)) return;
         const cell = store.grid.get(k);
-        const shared = !!(cell?.h && cell?.v);
-        const otherId = shared ? (cell!.h === l.id ? cell!.v : cell!.h) : undefined;
+        const others = cell ? cell.ids.filter((id) => id !== l.id) : [];
+        const shared = others.length > 0;
         // 被拿起的诗句：共享格仍由另一句正常绘制
         if (faded && shared) return;
         // 共享格若另一句没有动画，则按静态绘制，避免闪烁
-        const anim = pa && !(shared && otherId && !prog.has(otherId)) ? pa : undefined;
+        const anim = pa && !others.some((id) => !prog.has(id)) ? pa : undefined;
         drawn.add(k);
         const cx = (c.x + 0.5) * CELL;
         const cy = (c.y + 0.5) * CELL;
@@ -1077,18 +1091,6 @@ export class Board {
     const baseAlpha = submitting ? 0.55 + 0.2 * Math.sin(now / 160) : 1;
     if (submitting) animating = true;
 
-    // 块外冲突（首尾相接）
-    for (const c of check?.conflicts ?? []) {
-      if (targets.some((k2) => k2.x === c.x && k2.y === c.y)) continue;
-      const pt = this.toScreen(c.x * CELL, c.y * CELL);
-      ctx.strokeStyle = COLORS.conflictEdge;
-      ctx.lineWidth = 2;
-      ctx.setLineDash([4, 3]);
-      this.roundRect(pt.x + 3, pt.y + 3, s - 6, s - 6, s * 0.15);
-      ctx.stroke();
-      ctx.setLineDash([]);
-    }
-
     const lift = pv.lift;
     targets.forEach((c, i) => {
       const key = `${c.x},${c.y}`;
@@ -1173,8 +1175,10 @@ export class Board {
 
   private capsuleWorld(wx: number, wy: number, n: number, o: Orientation, inset: number) {
     const [dx, dy] = step(o);
-    const a = this.toScreen(wx, wy);
-    const c = this.toScreen(wx + (dx * (n - 1) + 1) * CELL, wy + (dy * (n - 1) + 1) * CELL);
+    const ex = wx + dx * (n - 1) * CELL;
+    const ey = wy + dy * (n - 1) * CELL;
+    const a = this.toScreen(Math.min(wx, ex), Math.min(wy, ey));
+    const c = this.toScreen(Math.max(wx, ex) + CELL, Math.max(wy, ey) + CELL);
     const s = CELL * this.cam.z;
     this.roundRect(a.x + inset, a.y + inset, c.x - a.x - inset * 2, c.y - a.y - inset * 2, s * 0.32);
   }

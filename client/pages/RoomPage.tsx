@@ -1,8 +1,9 @@
 import { useEffect, useReducer, useRef, useState } from "preact/hooks";
 import type { Line, Me } from "../../shared/protocol";
-import { normalizeText, step, type Orientation } from "../../shared/rules";
+import { axisOf, flipped, normalizeText, rotated, step, type Orientation } from "../../shared/rules";
 import { api, ApiError, errMsg } from "../api";
 import { Board, type CellInfo } from "../board/Board";
+import { ORIENT_LABEL, OrientSeg } from "../room/OrientSeg";
 import { PoemSuggest, SuggestToggle, useSuggestPref } from "../room/PoemSuggest";
 import { RoomStore, reasonText } from "../room/store";
 import { navigate } from "../router";
@@ -246,10 +247,9 @@ function RoomView(props: { roomId: string; user: Me }) {
   function selectAt(info: CellInfo) {
     const cur = store.selected;
     let line = info.lines[0];
-    if (info.lines.length > 1 && cur && info.lines.some((l) => l.id === cur.lineId) && cur.x === info.x && cur.y === info.y) {
-      // 再次轻点交叉格：在横句与竖句之间切换
-      line = info.lines.find((l) => l.id !== cur.lineId)!;
-    }
+    const i = cur && cur.x === info.x && cur.y === info.y ? info.lines.findIndex((l) => l.id === cur.lineId) : -1;
+    // 再次轻点共用格：在经过此格的各句之间轮换
+    if (info.lines.length > 1 && i >= 0) line = info.lines[(i + 1) % info.lines.length];
     store.select(line.id, info.x, info.y);
   }
 
@@ -461,7 +461,7 @@ function RoomView(props: { roomId: string; user: Me }) {
                 <button aria-label="取消" onClick={cancelPending}>
                   ✕
                 </button>
-                <button onClick={() => store.rotatePending()}>{p.o === "h" ? "↻ 竖排" : "↻ 横排"}</button>
+                <OrientSeg o={p.o} dark onPick={(a) => store.orientPending(a)} />
                 {p.align && p.align.indices.length > 1 && (
                   <button onClick={() => store.cycleAlign()}>换一个「{p.align.ch}」</button>
                 )}
@@ -484,7 +484,7 @@ function RoomView(props: { roomId: string; user: Me }) {
             <div class="sel-head">
               <b>{selLine.text}</b>
               <span>
-                {store.memberName(selLine.authorId)} · {selLine.o === "h" ? "横排" : "竖排"}
+                {store.memberName(selLine.authorId)} · {ORIENT_LABEL[selLine.o]}
               </span>
             </div>
             <div class="sel-actions">
@@ -504,7 +504,7 @@ function RoomView(props: { roomId: string; user: Me }) {
                       })
                     }
                   >
-                    <i>↻</i>{selLine.o === "h" ? "改竖排" : "改横排"}
+                    <i>↻</i>{axisOf(selLine.o) === "h" ? "改竖排" : "改横排"}
                   </button>
                   <button
                     onClick={() =>
@@ -527,8 +527,8 @@ function RoomView(props: { roomId: string; user: Me }) {
                 <button
                   onClick={() => {
                     const lines = store.linesAt(store.selected!.x, store.selected!.y);
-                    const hasH = lines.some((l) => l.o === "h");
-                    const hasV = lines.some((l) => l.o === "v");
+                    const hasH = lines.some((l) => axisOf(l.o) === "h");
+                    const hasV = lines.some((l) => axisOf(l.o) === "v");
                     const o: Orientation = hasH && !hasV ? "v" : hasV && !hasH ? "h" : orient;
                     openComposer({ kind: "align", x: store.selected!.x, y: store.selected!.y, ch: selCh, o });
                   }}
@@ -586,15 +586,13 @@ function RoomView(props: { roomId: string; user: Me }) {
               />
               <SuggestToggle on={suggestOn} onChange={setSuggestOn} />
               {!target || target.kind === "cell" ? (
-                <div class="seg" role="radiogroup" aria-label="排列方向">
-                  <span class={`seg-thumb ${orient}`} />
-                  <button class={orient === "h" ? "on" : ""} onClick={() => setOrient("h")}>
-                    横
-                  </button>
-                  <button class={orient === "v" ? "on" : ""} onClick={() => setOrient("v")}>
-                    竖
-                  </button>
-                </div>
+                <OrientSeg
+                  o={orient}
+                  onPick={(a) => {
+                    haptic("light");
+                    setOrient(axisOf(orient) === a ? flipped(orient) : rotated(orient));
+                  }}
+                />
               ) : null}
             </div>
             {suggestOn && (

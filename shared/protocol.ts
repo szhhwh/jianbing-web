@@ -49,7 +49,7 @@ export interface Presence {
 // ---------- 客户端 → 服务器 ----------
 
 const int = v.pipe(v.number(), v.integer(), v.minValue(-100000), v.maxValue(100000));
-const orient = v.picklist(["h", "v"]);
+const orient = v.picklist(["h", "hr", "v", "vr"]);
 const idStr = v.pipe(v.string(), v.minLength(1), v.maxLength(64));
 
 export const OpSchema = v.variant("kind", [

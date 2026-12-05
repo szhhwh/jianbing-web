@@ -1,12 +1,18 @@
 // 房间客户端状态：与 RoomDO 同步、待定诗句、待确认操作队列、撤销/重做。
 import {
   addToGrid,
+  axisOf,
   buildGrid,
   charsOf,
   checkPlacement,
+  flipped,
+  indexInLine,
   removeFromGrid,
+  reorient,
   rotateAround,
+  rotated,
   step,
+  type Axis,
   type Grid,
   type Orientation,
   type PlacementResult,
@@ -495,11 +501,15 @@ export class RoomStore {
     this.emit();
   }
 
-  rotatePending() {
+  /**
+   * 横/竖按钮：点另一个轴 → 以拿着的字为支点换轴；再点当前轴 → 原地反向（从右到左 / 从下到上）。
+   */
+  orientPending(axis: Axis) {
     const p = this.pending;
     if (!p || p.status !== "edit") return;
-    const r = rotateAround(p, p.grab);
-    Object.assign(p, r);
+    const o = axisOf(p.o) === axis ? flipped(p.o) : rotated(p.o);
+    Object.assign(p, reorient(p, p.grab, o));
+    haptic("light");
     this.recheck();
     this.sendPresence();
     this.emit();
@@ -709,7 +719,7 @@ export class RoomStore {
   linesAt(x: number, y: number): Line[] {
     const cell = this.grid.get(`${x},${y}`);
     if (!cell) return [];
-    return [cell.h, cell.v].filter(Boolean).map((id) => this.lines.get(id!)!).filter(Boolean);
+    return cell.ids.map((id) => this.lines.get(id)!).filter(Boolean);
   }
 
   memberName(userId: string) {
@@ -717,7 +727,7 @@ export class RoomStore {
   }
 
   indexInLine(line: Line, x: number, y: number) {
-    return line.o === "h" ? x - line.x : y - line.y;
+    return indexInLine(line, x, y);
   }
 
   lengthOf(text: string) {
