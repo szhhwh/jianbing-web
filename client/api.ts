@@ -25,13 +25,14 @@ export async function api<T = any>(
   } catch {
     throw new ApiError(0, "网络连接失败，请检查网络");
   }
-  let data: any = {};
+  let data: any;
   try {
     data = await res.json();
   } catch {
     // 非 JSON 响应
   }
   if (!res.ok) throw new ApiError(res.status, data?.error ?? `请求失败（${res.status}）`);
+  if (data === undefined) throw new ApiError(res.status, "服务器响应异常，请稍后再试");
   return data as T;
 }
 

@@ -30,6 +30,7 @@ import {
   type ServerMsg,
 } from "../shared/protocol";
 import { randomId } from "./util";
+import { d1Limit, nextD1Day } from "./d1";
 
 interface Attachment {
   userId: string;
@@ -52,11 +53,14 @@ type LineRow = {
 
 const SCHEMA_VERSION = 3;
 const SYNC_DELAY_MS = 30_000;
+const INDEX_RETRY_MS = 5 * 60_000;
+const DAY = 86_400_000;
 const SNAPSHOT_GAP = 1000;
 const MAX_MSG_BYTES = 4096;
 
 export type RoomErr = { ok: false; error: string; status: number };
 export type RoomResult<T = {}> = ({ ok: true } & T) | RoomErr;
+type IndexStatus = { indexPending?: boolean };
 
 function rowToLine(r: LineRow): Line {
   return {
@@ -93,8 +97,11 @@ export class RoomDO extends DurableObject<Env> {
   private activeBoardId: string = FIRST_ROOM_BOARD.id;
   private deletedAt: number | null = null;
   private purgeAt: number | null = null;
+  private purgedRoomId: string | null = null;
   private buckets = new Map<string, { tokens: number; at: number }>();
   private lastPresence = new Map<string, number>();
+  private indexVersion = 0;
+  private indexWrite = Promise.resolve(true);
 
   constructor(ctx: DurableObjectState, env: Env) {
     super(ctx, env);
@@ -160,6 +167,7 @@ export class RoomDO extends DurableObject<Env> {
     this.room = this.getMeta<RoomSettings>("room");
     this.deletedAt = this.getMeta<number>("deleted_at");
     this.purgeAt = this.getMeta<number>("purge_at");
+    this.purgedRoomId = this.getMeta<string>("purged_room_id");
     this.members.clear();
     for (const r of this.sql.exec<{ user_id: string; username: string; role: string; joined_at: number }>(
       `SELECT * FROM members`,
@@ -235,11 +243,11 @@ export class RoomDO extends DurableObject<Env> {
     return null;
   }
 
-  async preview(code: string): Promise<RoomResult<{ name: string; memberCount: number }>> {
+  async preview(code: string): Promise<RoomResult<{ name: string; ownerName: string; memberCount: number }>> {
     const dead = this.ensureAlive();
     if (dead) return dead;
     if (code !== this.room!.inviteCode) return { ok: false, error: "邀请链接无效或已失效", status: 403 };
-    return { ok: true, name: this.room!.name, memberCount: this.members.size };
+    return { ok: true, name: this.room!.name, ownerName: this.members.get(this.room!.ownerId)!.username, memberCount: this.members.size };
   }
 
   private boardState(): RoomBoards {
@@ -260,19 +268,24 @@ export class RoomDO extends DurableObject<Env> {
     return { ok: true, room: this.room!, role: me.role, members: [...this.members.values()], boardState: this.boardState() };
   }
 
-  async join(userId: string, username: string, code: string): Promise<RoomResult<{ role: Role; memberCount: number }>> {
+  async join(userId: string, username: string, code: string): Promise<RoomResult<{ role: Role } & IndexStatus>> {
     const dead = this.ensureAlive();
     if (dead) return dead;
     const existing = this.members.get(userId);
-    if (existing) return { ok: true, role: existing.role, memberCount: this.members.size };
-    if (code !== this.room!.inviteCode) return { ok: false, error: "邀请链接无效或已失效", status: 403 };
-    if (this.members.size >= LIMITS.maxMembersPerRoom) return { ok: false, error: "房间人数已满", status: 409 };
-    const m: Member = { userId, username, role: "member", joinedAt: Date.now() };
-    this.saveMember(m);
-    this.members.set(userId, m);
-    this.broadcast({ t: "members", members: [...this.members.values()] });
-    await this.markDirty();
-    return { ok: true, role: "member", memberCount: this.members.size };
+    if (existing) {
+      this.markIndexDirty(userId);
+    } else {
+      if (code !== this.room!.inviteCode) return { ok: false, error: "邀请链接无效或已失效", status: 403 };
+      if (this.members.size >= LIMITS.maxMembersPerRoom) return { ok: false, error: "房间人数已满", status: 409 };
+      const m: Member = { userId, username, role: "member", joinedAt: Date.now() };
+      this.ctx.storage.transactionSync(() => {
+        this.saveMember(m);
+        this.markIndexDirty(userId);
+      });
+      this.members.set(userId, m);
+      this.broadcast({ t: "members", members: [...this.members.values()] });
+    }
+    return { ok: true, role: existing?.role ?? "member", indexPending: !(await this.syncChangedIndex()) };
   }
 
   private requireOwner(userId: string): RoomErr | null {
@@ -352,10 +365,12 @@ export class RoomDO extends DurableObject<Env> {
   async updateSettings(
     userId: string,
     patch: { name?: string; locked?: boolean; allowEditOthers?: boolean },
-  ): Promise<RoomResult<{ room: RoomSettings }>> {
+  ): Promise<RoomResult<{ room: RoomSettings } & IndexStatus>> {
     const err = this.requireOwner(userId);
     if (err) return err;
-    return this.updateSettingsInternal(patch);
+    const result = this.updateSettingsInternal(patch);
+    if (!patch.name) return result;
+    return { ...result, indexPending: !(await this.syncChangedIndex()) };
   }
 
   async resetInvite(userId: string): Promise<RoomResult<{ room: RoomSettings }>> {
@@ -364,109 +379,207 @@ export class RoomDO extends DurableObject<Env> {
     return this.updateSettingsInternal({ inviteCode: randomId(8) });
   }
 
-  private updateSettingsInternal(patch: Partial<RoomSettings>): RoomResult<{ room: RoomSettings }> {
+  private updateSettingsInternal(patch: Partial<RoomSettings>) {
     const room = { ...this.room!, ...patch };
-    this.setMeta("room", room);
+    this.ctx.storage.transactionSync(() => {
+      this.setMeta("room", room);
+      if (patch.name !== undefined) this.markIndexDirty();
+    });
     this.room = room;
     this.broadcast({ t: "room", room });
-    return { ok: true, room };
+    return { ok: true as const, room };
   }
 
-  async removeMember(actorId: string, targetId: string): Promise<RoomResult<{ memberCount: number }>> {
+  async removeMember(actorId: string, targetId: string): Promise<RoomResult<IndexStatus>> {
     const dead = this.ensureAlive();
     if (dead) return dead;
     const isSelf = actorId === targetId;
     if (!isSelf && this.room!.ownerId !== actorId) return { ok: false, error: "只有房主可以移出成员", status: 403 };
     if (targetId === this.room!.ownerId) return { ok: false, error: "房主不能离开自己的房间", status: 400 };
-    if (!this.members.has(targetId)) return { ok: true, memberCount: this.members.size };
-    this.sql.exec(`DELETE FROM members WHERE user_id = ?`, targetId);
-    this.members.delete(targetId);
-    for (const ws of this.ctx.getWebSockets(targetId)) {
-      this.send(ws, { t: "closed", reason: isSelf ? "not_member" : "kicked" });
-      ws.close(4403, "removed");
+    this.ctx.storage.transactionSync(() => {
+      this.sql.exec(`DELETE FROM members WHERE user_id = ?`, targetId);
+      this.markIndexDirty(targetId);
+    });
+    if (this.members.delete(targetId)) {
+      for (const ws of this.ctx.getWebSockets(targetId)) {
+        this.send(ws, { t: "closed", reason: isSelf ? "not_member" : "kicked" });
+        ws.close(4403, "removed");
+      }
+      this.broadcast({ t: "members", members: [...this.members.values()] });
+      this.broadcastOnline();
     }
-    this.broadcast({ t: "members", members: [...this.members.values()] });
-    this.broadcastOnline();
-    await this.markDirty();
-    return { ok: true, memberCount: this.members.size };
+    return { ok: true, indexPending: !(await this.syncChangedIndex()) };
   }
 
-  async softDelete(userId: string, purgeAt: number): Promise<RoomResult> {
-    const err = this.requireOwner(userId);
-    if (err) return err;
-    this.deletedAt = Date.now();
+  async softDelete(userId: string, confirmName: string): Promise<RoomResult<{ purgeAt: number } & IndexStatus>> {
+    if (!this.room) return { ok: false, error: "房间不存在", status: 404 };
+    if (this.room.ownerId !== userId) return { ok: false, error: "只有房主可以删除房间", status: 403 };
+    if (confirmName !== this.room.name) return { ok: false, error: "房间名不匹配", status: 400 };
+    if (this.purgeAt) {
+      this.markIndexDirty();
+      return { ok: true, purgeAt: this.purgeAt, indexPending: !(await this.syncChangedIndex()) };
+    }
+    const deletedAt = Date.now();
+    const purgeAt = deletedAt + LIMITS.purgeDays * DAY;
+    this.ctx.storage.transactionSync(() => {
+      this.setMeta("deleted_at", deletedAt);
+      this.setMeta("purge_at", purgeAt);
+      this.markIndexDirty();
+    });
+    this.deletedAt = deletedAt;
     this.purgeAt = purgeAt;
-    this.setMeta("deleted_at", this.deletedAt);
-    this.setMeta("purge_at", purgeAt);
     for (const ws of this.ctx.getWebSockets()) {
       this.send(ws, { t: "closed", reason: "deleted" });
       ws.close(4410, "deleted");
     }
     await this.scheduleAlarm(purgeAt);
-    return { ok: true };
+    return { ok: true, purgeAt, indexPending: !(await this.syncChangedIndex()) };
   }
 
-  async restoreRoom(userId: string): Promise<RoomResult> {
+  async restoreRoom(userId: string): Promise<RoomResult<IndexStatus>> {
     if (!this.room) return { ok: false, error: "房间不存在", status: 404 };
     if (this.room.ownerId !== userId) return { ok: false, error: "只有房主可以恢复房间", status: 403 };
-    if (!this.deletedAt) return { ok: true };
+    if (this.purgeAt && this.purgeAt <= Date.now()) return { ok: false, error: "房间已超过恢复期限", status: 404 };
+    this.ctx.storage.transactionSync(() => {
+      this.sql.exec(`DELETE FROM meta WHERE key IN ('deleted_at', 'purge_at')`);
+      this.markIndexDirty();
+    });
     this.deletedAt = null;
     this.purgeAt = null;
-    this.sql.exec(`DELETE FROM meta WHERE key IN ('deleted_at', 'purge_at')`);
-    await this.ctx.storage.deleteAlarm();
-    return { ok: true };
+    return { ok: true, indexPending: !(await this.syncChangedIndex()) };
   }
 
   /** 定时任务兜底：到期未清除的房间立即清除。 */
   async purgeIfDue(): Promise<boolean> {
-    if (!this.room) return true;
-    if (this.deletedAt && this.purgeAt && Date.now() >= this.purgeAt) {
-      await this.purge();
-      return true;
+    if (this.room) {
+      if (!this.purgeAt || Date.now() < this.purgeAt) return false;
+      const id = this.room.id;
+      this.ctx.storage.transactionSync(() => {
+        this.sql.exec(`DELETE FROM lines; DELETE FROM ops; DELETE FROM members; DELETE FROM boards;
+                       DELETE FROM meta WHERE key NOT IN ('schema_version', 'index_retry_at')`);
+        this.setMeta("purged_room_id", id);
+      });
+      for (const ws of this.ctx.getWebSockets()) ws.close(4410, "deleted");
+      this.purgedRoomId = id;
+      this.room = null;
+      this.lines.clear();
+      this.grid.clear();
+      this.members.clear();
+      this.seq = 0;
+      this.deletedAt = this.purgeAt = null;
+      this.indexVersion++;
     }
-    return false;
-  }
-
-  private async purge() {
-    for (const ws of this.ctx.getWebSockets()) ws.close(4410, "deleted");
-    await this.ctx.storage.deleteAlarm();
-    await this.ctx.storage.deleteAll();
-    this.room = null;
-    this.lines.clear();
-    this.grid.clear();
-    this.members.clear();
-    this.seq = 0;
-    this.deletedAt = this.purgeAt = null;
+    return this.syncChangedIndex();
   }
 
   // ---------------- 定时：同步 D1、到期清除 ----------------
 
   private async scheduleAlarm(at: number) {
-    const cur = await this.ctx.storage.getAlarm();
-    if (cur === null || cur > at) await this.ctx.storage.setAlarm(at);
+    await this.ctx.storage.transaction(async (storage) => {
+      const cur = await storage.getAlarm();
+      if (cur === null || cur > at) await storage.setAlarm(at);
+    });
   }
 
   private async markDirty() {
+    this.markIndexDirty();
+    await this.scheduleIndexSync();
+  }
+
+  private markIndexDirty(userId?: string) {
+    if (userId) {
+      const visits = this.getMeta<Record<string, number>>("pending_index_members") ?? {};
+      visits[userId] = Date.now();
+      this.setMeta("pending_index_members", visits);
+    }
     if (!this.getMeta<boolean>("dirty")) this.setMeta("dirty", true);
-    await this.scheduleAlarm(Date.now() + SYNC_DELAY_MS);
+    this.indexVersion++;
+  }
+
+  private async scheduleIndexSync() {
+    const retryAt = this.getMeta<number>("index_retry_at") ?? 0;
+    await this.scheduleAlarm(Math.max(Date.now() + SYNC_DELAY_MS, retryAt));
+  }
+
+  private async syncChangedIndex() {
+    if (this.purgedRoomId || (this.room && this.getMeta<boolean>("dirty"))) await this.scheduleIndexSync();
+    return this.syncIndex();
+  }
+
+  private syncIndex() {
+    // RPC 和闹钟共用同一写入队列，避免旧快照覆盖新状态。
+    const write = () => this.writeIndex();
+    this.indexWrite = this.indexWrite.then(write, write);
+    return this.indexWrite;
+  }
+
+  private async writeIndex(): Promise<boolean> {
+    const purgedId = this.purgedRoomId;
+    if (!purgedId && (!this.room || !this.getMeta<boolean>("dirty"))) return true;
+    const now = Date.now();
+    const retryAt = this.getMeta<number>("index_retry_at");
+    if (retryAt && now < retryAt) {
+      await this.scheduleAlarm(retryAt);
+      return false;
+    }
+    const version = this.indexVersion;
+    const id = purgedId ?? this.room!.id;
+    try {
+      if (purgedId) await this.env.DB.prepare(`DELETE FROM rooms WHERE id = ?`).bind(purgedId).run();
+      else await this.env.DB.batch(this.indexStatements(now));
+    } catch (error) {
+      console.warn("room index sync deferred", id, error);
+      const now = Date.now();
+      this.setMeta("index_retry_at", d1Limit(error) === "daily" ? nextD1Day(now) + SYNC_DELAY_MS : now + INDEX_RETRY_MS);
+      await this.scheduleIndexSync();
+      return false;
+    }
+
+    if (purgedId) {
+      await this.ctx.storage.deleteAll();
+      this.purgedRoomId = null;
+    } else {
+      this.sql.exec(`DELETE FROM meta WHERE key = 'index_retry_at'`);
+      if (version === this.indexVersion) this.sql.exec(`DELETE FROM meta WHERE key IN ('dirty', 'pending_index_members')`);
+    }
+    return true;
+  }
+
+  private indexStatements(now: number) {
+    const { id, name } = this.room!;
+    const { line_count } = this.sql.exec<{ line_count: number }>(`SELECT COUNT(*) AS line_count FROM lines WHERE deleted = 0`).one();
+    const visits = this.getMeta<Record<string, number>>("pending_index_members") ?? {};
+    const removed: string[] = [];
+    const upserted: [string, Role, number, number][] = [];
+    for (const [userId, visitedAt] of Object.entries(visits)) {
+      const member = this.members.get(userId);
+      if (member) upserted.push([userId, member.role, member.joinedAt, visitedAt]);
+      else removed.push(userId);
+    }
+
+    const db = this.env.DB;
+    const statements = [db.prepare(
+      `UPDATE rooms SET name = ?, deleted_at = ?, purge_at = ?, line_count = ?, member_count = ?, last_active_at = ? WHERE id = ?`,
+    ).bind(name, this.deletedAt, this.purgeAt, line_count, this.members.size, now, id)];
+    if (removed.length) statements.push(db.prepare(
+      `DELETE FROM room_members WHERE room_id = ? AND user_id IN (SELECT value FROM json_each(?))`,
+    ).bind(id, JSON.stringify(removed)));
+    if (upserted.length) statements.push(db.prepare(
+      `INSERT INTO room_members (room_id, user_id, role, joined_at, last_visit_at)
+       SELECT ?, value->>0, value->>1, value->>2, value->>3 FROM json_each(?) WHERE true
+       ON CONFLICT(room_id, user_id) DO UPDATE SET role = excluded.role, joined_at = excluded.joined_at,
+         last_visit_at = MAX(room_members.last_visit_at, excluded.last_visit_at)`,
+    ).bind(id, JSON.stringify(upserted)));
+    return statements;
   }
 
   async alarm() {
-    if (!this.room) return;
-    if (this.deletedAt && this.purgeAt && Date.now() >= this.purgeAt) {
-      await this.purge();
+    if (this.purgeAt && Date.now() >= this.purgeAt) {
+      await this.purgeIfDue();
       return;
     }
-    if (this.getMeta<boolean>("dirty")) {
-      const { line_count } = this.sql.exec<{ line_count: number }>(`SELECT COUNT(*) AS line_count FROM lines WHERE deleted = 0`).one();
-      await this.env.DB.prepare(
-        `UPDATE rooms SET line_count = ?, member_count = ?, last_active_at = ? WHERE id = ?`,
-      )
-        .bind(line_count, this.members.size, Date.now(), this.room.id)
-        .run();
-      this.setMeta("dirty", false);
-    }
-    if (this.deletedAt && this.purgeAt) await this.ctx.storage.setAlarm(this.purgeAt);
+    await this.syncIndex();
+    if (this.purgeAt) await this.scheduleAlarm(this.purgeAt);
   }
 
   // ---------------- WebSocket ----------------
@@ -491,13 +604,21 @@ export class RoomDO extends DurableObject<Env> {
       this.broadcastOnline();
       const roomId = this.room.id;
       this.ctx.waitUntil(
-        this.env.DB.prepare(`UPDATE room_members SET last_visit_at = ? WHERE room_id = ? AND user_id = ?`)
-          .bind(Date.now(), roomId, userId)
-          .run()
-          .catch(() => {}),
+        this.updateLastVisit(roomId, userId),
       );
     }
     return new Response(null, { status: 101, webSocket: client });
+  }
+
+  private async updateLastVisit(roomId: string, userId: string) {
+    try {
+      const now = Date.now();
+      await this.env.DB.prepare(`UPDATE room_members SET last_visit_at = MAX(last_visit_at, ?) WHERE room_id = ? AND user_id = ?`)
+        .bind(now, roomId, userId)
+        .run();
+    } catch (error) {
+      console.warn("room visit update skipped", roomId, error);
+    }
   }
 
   async webSocketMessage(ws: WebSocket, raw: string | ArrayBuffer) {

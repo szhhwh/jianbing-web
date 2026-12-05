@@ -16,11 +16,12 @@ export function RoomSettingsSheet(props: { store: RoomStore; onClose: () => void
   const [busy, setBusy] = useState(false);
   const link = `${location.origin}/r/${room.id}?c=${room.inviteCode}`;
 
-  async function call(fn: () => Promise<unknown>, ok?: string) {
+  async function call(fn: () => Promise<{ warning?: string }>, ok?: string) {
     setBusy(true);
     try {
-      await fn();
-      if (ok) toast(ok);
+      const { warning } = await fn();
+      if (warning) toast(warning, "error");
+      else if (ok) toast(ok);
     } catch (e) {
       toast(errMsg(e), "error");
     } finally {
@@ -175,8 +176,9 @@ export function RoomSettingsSheet(props: { store: RoomStore; onClose: () => void
                 disabled={busy || confirmName.trim() !== room.name}
                 onClick={() =>
                   call(async () => {
-                    await api(`/api/rooms/${room.id}`, { method: "DELETE", body: { confirmName: confirmName.trim() } });
+                    const result = await api(`/api/rooms/${room.id}`, { method: "DELETE", body: { confirmName: confirmName.trim() } });
                     navigate("/", true);
+                    return result;
                   }, "房间已删除，可在“最近删除”中恢复")
                 }
               >
@@ -196,8 +198,9 @@ export function RoomSettingsSheet(props: { store: RoomStore; onClose: () => void
           onClick={() => {
             if (confirm("确定退出该房间？退出后需要重新通过邀请链接加入。"))
               call(async () => {
-                await api(`/api/rooms/${room.id}/leave`, { body: {} });
+                const result = await api(`/api/rooms/${room.id}/leave`, { body: {} });
                 navigate("/", true);
+                return result;
               }, "已退出房间");
           }}
         >

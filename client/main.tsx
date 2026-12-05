@@ -1,7 +1,7 @@
 import { render } from "preact";
 import { useEffect, useRef, useState } from "preact/hooks";
 import type { Me } from "../shared/protocol";
-import { api } from "./api";
+import { api, errMsg } from "./api";
 import { navigate, safeNext, useLocation } from "./router";
 import { Toasts } from "./ui/Toast";
 import { AuthPage } from "./pages/AuthPage";
@@ -68,6 +68,7 @@ function App() {
   const online = !local && !guestBoard;
   const [user, setUser] = useState<Me | null>();
   const [connection, setConnection] = useState<ConnectionStatus>("checking");
+  const [connectionError, setConnectionError] = useState("");
   const [attempt, setAttempt] = useState(0);
   const sessionReady = useRef(false);
 
@@ -98,8 +99,11 @@ function App() {
         setUser(session.user);
         sessionReady.current = true;
         setConnection("ready");
-      } catch {
-        if (!controller.signal.aborted) setConnection("failed");
+      } catch (error) {
+        if (!controller.signal.aborted) {
+          setConnectionError(errMsg(error));
+          setConnection("failed");
+        }
       }
     }
 
@@ -117,7 +121,7 @@ function App() {
   const retry = () => setAttempt((n) => n + 1);
   if (guestBoard) return <GuestPage key={guestBoard[1]} boardId={guestBoard[1]} />;
   if (loc.path === "/" || local) {
-    return <HomePage user={user} local={local} connection={connection} onLogout={() => setUser(null)} onRetry={retry} />;
+    return <HomePage user={user} local={local} connection={connection} connectionError={connectionError} onLogout={() => setUser(null)} onRetry={retry} />;
   }
 
   return (
@@ -130,7 +134,7 @@ function App() {
       {connection !== "ready" && (
         <div class="start-overlay">
           <StartPage
-            status={connection === "checking" ? "正在连接服务器…" : connection === "offline" ? "当前离线" : "暂时无法连接服务器"}
+            status={connection === "checking" ? "正在连接服务器…" : connection === "offline" ? "当前离线" : connectionError}
             retry={connection === "failed" ? retry : undefined}
           />
         </div>

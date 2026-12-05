@@ -23,6 +23,7 @@ import {
   FIRST_ROOM_BOARD, LIMITS, REJECT_TEXT,
   type Line, type Member, type Op, type Presence, type Role, type RoomBoards, type RoomSettings, type ServerMsg,
 } from "../../shared/protocol";
+import { api, ApiError } from "../api";
 import { haptic } from "../ui/motion";
 import { FIRST_LOCAL_BOARD_ID, GUEST_BOARD_ID, GuestBoardChanged, GuestBoardMissing, loadGuestBoard, saveGuestBoard } from "./guest-board";
 
@@ -134,10 +135,12 @@ export class RoomStore {
   private submitting = new Map<string, Submitting>();
   private guestDeleted = new Map<string, Line>();
   storageError = "";
+  connectionError = "";
   guestBoardName = "";
   lastBoardEditAt: number | null = null;
 
   private ws: WebSocket | null = null;
+  private connectionCheck: AbortController | null = null;
   private retry = 0;
   private retryTimer: ReturnType<typeof setTimeout> | null = null;
   private pingTimer: ReturnType<typeof setInterval> | null = null;
@@ -241,6 +244,11 @@ export class RoomStore {
     }
     if (this.disposed || this.status === "ended" || !navigator.onLine) return;
     if (this.ws && (this.ws.readyState === WebSocket.OPEN || this.ws.readyState === WebSocket.CONNECTING)) return;
+    this.connectionCheck?.abort();
+    if (this.connectionError) {
+      this.connectionError = "";
+      this.emit();
+    }
     if (this.retryTimer) {
       clearTimeout(this.retryTimer);
       this.retryTimer = null;
@@ -248,8 +256,10 @@ export class RoomStore {
     const proto = location.protocol === "https:" ? "wss" : "ws";
     const ws = new WebSocket(`${proto}://${location.host}/api/rooms/${this.roomId}/ws?board=${encodeURIComponent(this.boardId)}`);
     this.ws = ws;
+    let opened = false;
     ws.onopen = () => {
       if (this.ws !== ws) return;
+      opened = true;
       this.retry = 0;
       this.send({ t: "hello", lastSeq: this.seq });
       if (this.pingTimer) clearInterval(this.pingTimer);
@@ -275,8 +285,27 @@ export class RoomStore {
         return;
       }
       this.markReconnecting();
-      this.scheduleReconnect();
+      if (!opened && navigator.onLine) void this.checkConnectionFailure();
+      else this.scheduleReconnect();
     };
+  }
+
+  private async checkConnectionFailure() {
+    // 浏览器的 WebSocket API 无法读取升级失败时的 HTTP 响应。
+    const check = new AbortController();
+    this.connectionCheck = check;
+    try {
+      await api(`/api/rooms/${this.roomId}`, { cache: "no-store", signal: check.signal });
+    } catch (error) {
+      if (!check.signal.aborted && error instanceof ApiError && (error.status >= 500 || error.status === 401)) {
+        this.connectionError = error.message;
+        this.emit();
+        return;
+      }
+    } finally {
+      if (this.connectionCheck === check) this.connectionCheck = null;
+    }
+    if (!check.signal.aborted) this.scheduleReconnect();
   }
 
   pause() {
@@ -286,6 +315,8 @@ export class RoomStore {
   }
 
   private closeSocket() {
+    this.connectionCheck?.abort();
+    this.connectionCheck = null;
     const ws = this.ws;
     this.ws = null;
     if (this.pingTimer) {
@@ -313,7 +344,7 @@ export class RoomStore {
 
   /** 页面回到前台或网络恢复时立即重连 */
   wake() {
-    if (this.guest || this.status === "ended") return;
+    if (this.guest || this.status === "ended" || this.connectionCheck) return;
     if (!this.ws || this.ws.readyState === WebSocket.CLOSED || this.ws.readyState === WebSocket.CLOSING) {
       this.retry = 0;
       this.connect();

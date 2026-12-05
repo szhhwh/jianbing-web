@@ -57,7 +57,8 @@ export function RoomPage(props: { roomId: string; inviteCode: string | null }) {
   async function join() {
     setBusy(true);
     try {
-      await api(`/api/rooms/${roomId}/join`, { body: { code: inviteCode } });
+      const { warning } = await api<{ warning?: string }>(`/api/rooms/${roomId}/join`, { body: { code: inviteCode } });
+      if (warning) toast(warning, "error");
       haptic("success");
       await enter();
     } catch (e) {
@@ -717,6 +718,8 @@ function RoomView(props: {
           <div>
             {storageFailed ? (
               <p role="alert">{store.storageError}</p>
+            ) : store.connectionError ? (
+              <p role="alert">{store.connectionError}</p>
             ) : (
               <p role="status">
                 <span class="spinner" /> {store.guest ? "正在读取本地棋盘…" : store.synced ? "房间连接已断开，正在重连…" : "正在连接房间…"}
@@ -725,6 +728,11 @@ function RoomView(props: {
             {storageFailed && (
               <button class="btn primary" onClick={() => store.connect()}>
                 重新读取
+              </button>
+            )}{" "}
+            {store.connectionError && (
+              <button class="btn primary" onClick={() => store.connect()}>
+                重试联机
               </button>
             )}{" "}
             <button class="btn" onClick={() => navigate(store.guest ? "/guest" : "/")}>

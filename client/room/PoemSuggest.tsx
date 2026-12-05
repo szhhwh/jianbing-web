@@ -1,6 +1,7 @@
 // 诗句提示：根据输入框里的字列出可能想写的诗句
 import { useEffect, useRef, useState } from "preact/hooks";
 import type { PoemSuggestion } from "../../shared/protocol";
+import { api, errMsg } from "../api";
 import { haptic } from "../ui/motion";
 import { suggestGuestPoems } from "./guest-poems";
 
@@ -57,12 +58,11 @@ async function fetchSuggest(q: string, must: string, signal: AbortSignal): Promi
   const key = `${q}|${must}`;
   const hit = cache.get(key);
   if (hit) return hit;
-  const res = await fetch(`/api/poems/suggest?q=${encodeURIComponent(q)}&c=${encodeURIComponent(must)}`, {
-    credentials: "same-origin",
-    signal,
-  });
-  if (!res.ok) throw new Error(String(res.status));
-  const { items } = (await res.json()) as { items: PoemSuggestion[] };
+  const { items } = await api<{ items: PoemSuggestion[] }>(
+    `/api/poems/suggest?q=${encodeURIComponent(q)}&c=${encodeURIComponent(must)}`,
+    { signal },
+  );
+  if (!Array.isArray(items)) throw new Error("诗句提示暂时不可用");
   if (cache.size > 200) cache.delete(cache.keys().next().value!);
   cache.set(key, items);
   return items;
@@ -82,48 +82,32 @@ export function PoemSuggest(props: {
   const must = props.must ?? "";
   const active = (q.length > 0 || must.length > 0) && !(props.hideFor && q === props.hideFor);
 
-  const [items, setItems] = useState<PoemSuggestion[]>([]);
-  const [shownKey, setShownKey] = useState("");
-  const [loading, setLoading] = useState(false);
-  const [failed, setFailed] = useState(false);
+  const key = `${props.guest ? "guest" : "online"}:${q}|${must}`;
+  const [result, setResult] = useState<{ key: string; items: PoemSuggestion[]; error?: string }>();
+  const current = result?.key === key ? result : undefined;
   const listRef = useRef<HTMLDivElement>(null);
 
   useEffect(() => {
     if (!active) return;
-    const key = `${q}|${must}`;
-    const cached = props.guest ? undefined : cache.get(key);
-    if (cached) {
-      setItems(cached);
-      setShownKey(key);
-      setFailed(false);
-      return;
-    }
     const ctrl = new AbortController();
-    const timer = setTimeout(() => {
-      setLoading(true);
-      const request = props.guest
-        ? suggestGuestPoems(q, must)
-        : fetchSuggest(q, must, ctrl.signal);
-      request
-        .then((r) => {
-          if (ctrl.signal.aborted) return;
-          setItems(r);
-          setShownKey(key);
-          setFailed(false);
-        })
-        .catch(() => !ctrl.signal.aborted && setFailed(true))
-        .finally(() => !ctrl.signal.aborted && setLoading(false));
+    const timer = setTimeout(async () => {
+      try {
+        const items = props.guest ? await suggestGuestPoems(q, must) : await fetchSuggest(q, must, ctrl.signal);
+        if (!ctrl.signal.aborted) setResult({ key, items });
+      } catch (error) {
+        if (!ctrl.signal.aborted) setResult({ key, items: [], error: props.guest ? "提示暂时不可用" : errMsg(error) });
+      }
     }, 140);
     return () => {
       clearTimeout(timer);
       ctrl.abort();
     };
-  }, [q, must, active, props.guest]);
+  }, [key, active]);
 
   // 换了一批结果时滚回顶部
   useEffect(() => {
     listRef.current?.scrollTo({ top: 0 });
-  }, [shownKey]);
+  }, [key]);
 
   if (!active) return null;
 
@@ -131,14 +115,14 @@ export function PoemSuggest(props: {
   if (must) mark.add(must);
 
   return (
-    <div class={`suggest ${loading ? "loading" : ""}`} role="listbox" aria-label="诗句提示">
+    <div class={`suggest ${current ? "" : "loading"}`} role="listbox" aria-label="诗句提示">
       <div class="suggest-list" ref={listRef}>
-        {items.map((it, i) => (
+        {current?.items.map((it, i) => (
           <button
             type="button"
             role="option"
             class="suggest-item"
-            key={`${shownKey}:${it.text}`}
+            key={`${key}:${it.text}`}
             style={{ animationDelay: `${Math.min(i, 8) * 22}ms` }}
             onPointerDown={(e) => e.preventDefault()}
             onClick={() => {
@@ -154,11 +138,11 @@ export function PoemSuggest(props: {
             </span>
           </button>
         ))}
-        {!loading && !failed && items.length === 0 && shownKey === `${q}|${must}` && (
+        {current && !current.error && current.items.length === 0 && (
           <div class="suggest-empty">诗词库里没有找到，自己写一句吧</div>
         )}
-        {failed && items.length === 0 && <div class="suggest-empty">提示暂时不可用</div>}
-        {loading && items.length === 0 && <div class="suggest-empty">查找中…</div>}
+        {current?.error && <div class="suggest-empty" role="alert">{current.error}</div>}
+        {!current && <div class="suggest-empty" role="status">查找中…</div>}
       </div>
     </div>
   );

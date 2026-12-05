@@ -1,7 +1,8 @@
-import { evictDurableObject, runInDurableObject } from "cloudflare:test";
+import { createExecutionContext, evictDurableObject, runDurableObjectAlarm, runInDurableObject } from "cloudflare:test";
 import { env, exports } from "cloudflare:workers";
 import { describe, expect, it } from "vitest";
 import { FIRST_ROOM_BOARD, type ServerMsg } from "../shared/protocol";
+import worker from "../worker/index";
 
 const BASE = "https://jianbing.test";
 
@@ -76,6 +77,13 @@ async function setupRoom() {
   return { owner, roomId, invite: info.data.room.inviteCode as string };
 }
 
+async function failD1Write(operation: "INSERT ON users" | "INSERT ON sessions" | "DELETE ON sessions" | "UPDATE ON sessions" | "UPDATE ON rooms" | "DELETE ON rooms") {
+  await env.DB.prepare(`CREATE TRIGGER d1_write_limit BEFORE ${operation} BEGIN
+    SELECT RAISE(ABORT, 'Your account has exceeded D1''s free tier daily row write limit.');
+  END`).run();
+  return () => env.DB.prepare(`DROP TRIGGER d1_write_limit`).run();
+}
+
 describe("账号", () => {
   it("注册、登录、恢复码重置密码", async () => {
     const u = await newUser();
@@ -105,6 +113,152 @@ describe("账号", () => {
       headers: { Origin: "https://evil.example" },
     });
     expect(res.status).toBe(403);
+  });
+});
+
+describe("D1 配额耗尽", () => {
+  it.each(["INSERT ON users", "INSERT ON sessions"] as const)("注册写入失败（%s）后可以用同一用户名重试", async (operation) => {
+    const username = `retry${++n}`;
+    const body = { username, password: "password123" };
+    const restore = await failD1Write(operation);
+    try {
+      const response = await api("/api/auth/register", { body });
+      expect(response.status).toBe(503);
+      expect(response.data.code).toBe("D1_DAILY_LIMIT");
+      expect(response.cookie).toBeUndefined();
+      expect(await env.DB.prepare(`SELECT id FROM users WHERE username = ?`).bind(username).first()).toBeNull();
+    } finally {
+      await restore();
+    }
+    expect((await api("/api/auth/register", { body })).status).toBe(200);
+  });
+
+  it("创建新会话失败时保留原密码、恢复码和会话", async () => {
+    const u = await newUser();
+    const newPassword = "newpassword1";
+    const recover = { username: u.username, recoveryCode: u.recoveryCode, newPassword };
+    const restore = await failD1Write("INSERT ON sessions");
+    try {
+      expect((await api("/api/me/password", { cookie: u.cookie, body: { oldPassword: "password123", newPassword } })).status).toBe(503);
+      expect((await api("/api/auth/recover", { body: recover })).status).toBe(503);
+      expect((await api("/api/me", { cookie: u.cookie })).data.user.id).toBe(u.id);
+    } finally {
+      await restore();
+    }
+    expect((await api("/api/auth/login", { body: { username: u.username, password: "password123" } })).status).toBe(200);
+    expect((await api("/api/auth/recover", { body: recover })).status).toBe(200);
+  });
+
+  it("续期失败时有效会话仍可读取，退出失败时保留 Cookie", async () => {
+    const u = await newUser();
+    await env.DB.prepare(`UPDATE sessions SET expires_at = ? WHERE user_id = ?`).bind(Date.now() + 60_000, u.id).run();
+    const allowRenewal = await failD1Write("UPDATE ON sessions");
+    try {
+      const response = await api("/api/me", { cookie: u.cookie });
+      expect(response.data.user.id).toBe(u.id);
+      expect(response.cookie).toBeUndefined();
+    } finally {
+      await allowRenewal();
+    }
+    const allowLogout = await failD1Write("DELETE ON sessions");
+    try {
+      const response = await api("/api/auth/logout", { cookie: u.cookie, body: {} });
+      expect(response.status).toBe(503);
+      expect(response.cookie).toBeUndefined();
+      expect((await api("/api/me", { cookie: u.cookie })).data.user.id).toBe(u.id);
+    } finally {
+      await allowLogout();
+    }
+    expect((await api("/api/auth/logout", { cookie: u.cookie, body: {} })).status).toBe(200);
+    expect((await api("/api/me", { cookie: u.cookie })).data.user).toBeNull();
+  });
+
+  it("主库读配额和诗词库故障返回 503，既不是退出登录也不是空搜索结果", async () => {
+    const { owner, roomId } = await setupRoom();
+    const ctx = createExecutionContext();
+    const limited = () => {
+      throw new Error("D1_ERROR", { cause: new Error("Your account has exceeded D1's free tier daily row read limit.") });
+    };
+    const DB = { prepare: limited } as unknown as D1Database;
+    const headers = { Cookie: owner.cookie };
+    for (const path of ["/api/me", "/api/rooms", `/api/rooms/${roomId}/ws`]) {
+      const request = new Request(`${BASE}${path}`, { headers: { ...headers, ...(path.endsWith("/ws") ? { Upgrade: "websocket" } : {}) } });
+      const response = await worker.fetch(request, { ...env, DB }, ctx);
+      expect(response.status).toBe(503);
+      expect(response.headers.get("Cache-Control")).toBe("no-store");
+      expect(Number(response.headers.get("Retry-After"))).toBeGreaterThan(0);
+      expect(await response.json()).toMatchObject({ code: "D1_DAILY_LIMIT" });
+    }
+    const path = "/api/poems/suggest?q=花舟海";
+    const POEMS = { prepare: env.POEMS.prepare.bind(env.POEMS), batch: limited } as unknown as D1Database;
+    const response = await worker.fetch(new Request(`${BASE}${path}`, { headers }), { ...env, POEMS }, ctx);
+    expect(response.status).toBe(503);
+    expect(await response.json()).toMatchObject({ code: "D1_DAILY_LIMIT" });
+    expect((await api(path, { cookie: owner.cookie })).status).toBe(200);
+  });
+
+  it("房间操作已生效时提示索引延迟，闹钟在配额恢复后补齐", async () => {
+    const { owner, roomId, invite } = await setupRoom();
+    const guest = await newUser();
+    const other = await newUser();
+    const path = `/api/rooms/${roomId}`;
+    const stub = env.ROOM.get(env.ROOM.idFromName(roomId));
+    expect((await api(`${path}/join`, { cookie: other.cookie, body: { code: invite } })).status).toBe(200);
+    const restore = await failD1Write("UPDATE ON rooms");
+    try {
+      for (const response of [
+        await api(`${path}/join`, { cookie: guest.cookie, body: { code: invite } }),
+        await api(path, { cookie: owner.cookie, method: "PATCH", body: { name: "改名后的房间" } }),
+        await api(`${path}/kick`, { cookie: owner.cookie, body: { userId: other.id } }),
+        await api(path, { cookie: owner.cookie, method: "DELETE", body: { confirmName: "改名后的房间" } }),
+      ]) {
+        expect(response.status).toBe(200);
+        expect(response.data.warning).toContain("房间列表暂时未同步");
+      }
+      expect((await api(path, { cookie: guest.cookie })).status).toBe(410);
+      expect((await api("/api/rooms", { cookie: owner.cookie })).data.owned[0].name).toBe("测试房");
+      expect(await runDurableObjectAlarm(stub)).toBe(true);
+      expect(await runInDurableObject(stub, (_, state) => state.storage.getAlarm())).toBeGreaterThan(Date.now());
+    } finally {
+      await restore();
+    }
+    await evictDurableObject(stub);
+    await runInDurableObject(stub, (_, state) => {
+      state.storage.sql.exec(`UPDATE meta SET value = '0' WHERE key = 'index_retry_at'`);
+    });
+    expect(await runDurableObjectAlarm(stub)).toBe(true);
+    const deleted = (await api("/api/rooms", { cookie: owner.cookie })).data.deleted;
+    expect(deleted[0]).toMatchObject({ id: roomId, name: "改名后的房间", memberCount: 2 });
+    expect((await api(`${path}/restore`, { cookie: owner.cookie, body: {} })).data.warning).toBeUndefined();
+    expect((await api("/api/rooms", { cookie: guest.cookie })).data.joined[0].id).toBe(roomId);
+    expect((await api("/api/rooms", { cookie: other.cookie })).data.joined).toEqual([]);
+  });
+
+  it("房间到期时清除内容，D1 清理失败后仍可补删索引", async () => {
+    const { owner, roomId } = await setupRoom();
+    const path = `/api/rooms/${roomId}`;
+    expect((await api(path, { cookie: owner.cookie, method: "DELETE", body: { confirmName: "测试房" } })).status).toBe(200);
+    const stub = env.ROOM.get(env.ROOM.idFromName(roomId));
+    await runInDurableObject(stub, (_, state) => {
+      state.storage.sql.exec(`UPDATE meta SET value = ? WHERE key = 'purge_at'`, String(Date.now() - 1000));
+    });
+    await evictDurableObject(stub);
+    const restore = await failD1Write("DELETE ON rooms");
+    try {
+      expect(await runDurableObjectAlarm(stub)).toBe(true);
+      expect((await api(`${path}/restore`, { cookie: owner.cookie, body: {} })).status).toBe(404);
+      const count = await runInDurableObject(stub, (_, state) => state.storage.sql.exec(`SELECT COUNT(*) AS n FROM boards`).one().n);
+      expect(count).toBe(0);
+      expect(await env.DB.prepare(`SELECT id FROM rooms WHERE id = ?`).bind(roomId).first()).toBeTruthy();
+    } finally {
+      await restore();
+    }
+    await runInDurableObject(stub, (_, state) => {
+      state.storage.sql.exec(`UPDATE meta SET value = '0' WHERE key = 'index_retry_at'`);
+    });
+    await evictDurableObject(stub);
+    expect(await runDurableObjectAlarm(stub)).toBe(true);
+    expect(await env.DB.prepare(`SELECT id FROM rooms WHERE id = ?`).bind(roomId).first()).toBeNull();
   });
 });
 

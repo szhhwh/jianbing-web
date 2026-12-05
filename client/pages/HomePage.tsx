@@ -28,6 +28,7 @@ export function HomePage(props: {
   user: Me | null | undefined;
   local: boolean;
   connection: ConnectionStatus;
+  connectionError: string;
   onLogout: () => void;
   onRetry: () => void;
 }) {
@@ -60,13 +61,13 @@ export function HomePage(props: {
       </nav>
       <section hidden={local} aria-label="联机房间">
         {user ? (
-          <RoomsPanel key={user.id} active={!local} connection={props.connection} onRetry={props.onRetry} />
+          <RoomsPanel key={user.id} active={!local} connection={props.connection} connectionError={props.connectionError} onRetry={props.onRetry} />
         ) : (
           <div class="room-list" aria-label="房间列表">
             {props.connection === "ready" ? (
               <button class="btn primary block" onClick={() => navigate("/login")}>登录联机</button>
             ) : (
-              <RoomConnectionInfo connection={props.connection} onRetry={props.onRetry} />
+              <RoomConnectionInfo connection={props.connection} error={props.connectionError} onRetry={props.onRetry} />
             )}
           </div>
         )}
@@ -98,20 +99,20 @@ function RoomListLoading({ label }: { label: string }) {
   );
 }
 
-function RoomConnectionInfo(props: { connection: Exclude<ConnectionStatus, "ready">; onRetry: () => void }) {
+function RoomConnectionInfo(props: { connection: Exclude<ConnectionStatus, "ready">; error: string; onRetry: () => void }) {
   if (props.connection === "checking") return <RoomListLoading label="正在连接联机服务" />;
   if (props.connection === "offline") {
     return <div class="empty" role="status">当前离线，联网后可以查看房间。</div>;
   }
   return (
     <div class="error" role="alert">
-      暂时无法连接服务器{" "}
+      {props.error}{" "}
       <button class="btn small" onClick={props.onRetry}>重试联机</button>
     </div>
   );
 }
 
-function RoomsPanel(props: { active: boolean; connection: ConnectionStatus; onRetry: () => void }) {
+function RoomsPanel(props: { active: boolean; connection: ConnectionStatus; connectionError: string; onRetry: () => void }) {
   const [lists, setLists] = useState<Lists | null>(null);
   const [error, setError] = useState("");
   const [tab, setTab] = useState<Tab>(() => (sessionStorage.getItem("jb:tab") as Tab) || "owned");
@@ -151,8 +152,8 @@ function RoomsPanel(props: { active: boolean; connection: ConnectionStatus; onRe
 
   async function restore(room: RoomSummary) {
     try {
-      await api(`/api/rooms/${room.id}/restore`, { body: {} });
-      toast(`已恢复「${room.name}」`);
+      const { warning } = await api<{ warning?: string }>(`/api/rooms/${room.id}/restore`, { body: {} });
+      toast(warning ?? `已恢复「${room.name}」`, warning ? "error" : "info");
       load();
     } catch (e) {
       toast(errMsg(e), "error");
@@ -180,7 +181,7 @@ function RoomsPanel(props: { active: boolean; connection: ConnectionStatus; onRe
       </div>
 
       <div class="room-list" aria-label="房间列表">
-        {props.connection !== "ready" && <RoomConnectionInfo connection={props.connection} onRetry={props.onRetry} />}
+        {props.connection !== "ready" && <RoomConnectionInfo connection={props.connection} error={props.connectionError} onRetry={props.onRetry} />}
         {ready && error && (
           <div class="error" role="alert">
             {error}{" "}
@@ -188,7 +189,7 @@ function RoomsPanel(props: { active: boolean; connection: ConnectionStatus; onRe
           </div>
         )}
         {ready && !lists && !error && <RoomListLoading label="正在加载房间列表" />}
-        {ready && lists && items.length === 0 && (
+        {ready && !error && lists && items.length === 0 && (
           <div class="empty">
             {tab === "owned" && "还没有房间，新建一个，邀请朋友一起摊吧"}
             {tab === "joined" && "还没有加入别人的房间。打开朋友分享的邀请链接即可加入"}
@@ -311,13 +312,17 @@ function AccountSheet(props: { user: Me; onClose: () => void; onLogout: () => vo
   const [busy, setBusy] = useState(false);
 
   async function logout() {
+    setBusy(true);
+    setError("");
     try {
       await api("/api/auth/logout", { body: {} });
-    } catch {
-      // ignore
+      props.onLogout();
+      navigate("/login", true);
+    } catch (error) {
+      setError(errMsg(error));
+    } finally {
+      setBusy(false);
     }
-    props.onLogout();
-    navigate("/login", true);
   }
 
   async function changePassword(e: Event) {
@@ -353,15 +358,16 @@ function AccountSheet(props: { user: Me; onClose: () => void; onLogout: () => vo
     <Sheet title={props.user.username} onClose={props.onClose}>
       {view === "menu" && (
         <div style={{ display: "flex", flexDirection: "column", gap: 10 }}>
-          <button class="btn block" onClick={() => setView("password")}>
+          <button class="btn block" disabled={busy} onClick={() => { setError(""); setView("password"); }}>
             修改密码
           </button>
-          <button class="btn block" onClick={() => setView("recovery")}>
+          <button class="btn block" disabled={busy} onClick={() => { setError(""); setView("recovery"); }}>
             重新生成恢复码
           </button>
-          <button class="btn danger block" onClick={logout}>
+          <button class="btn danger block" disabled={busy} onClick={logout}>
             退出登录
           </button>
+          {error && <div class="error" role="alert">{error}</div>}
         </div>
       )}
       {view === "password" && (
@@ -390,7 +396,7 @@ function AccountSheet(props: { user: Me; onClose: () => void; onLogout: () => vo
           </div>
           {error && <div class="error">{error}</div>}
           <div class="sheet-actions">
-            <button type="button" class="btn" onClick={() => setView("menu")}>
+            <button type="button" class="btn" onClick={() => { setError(""); setView("menu"); }}>
               返回
             </button>
             <button class="btn primary" disabled={busy}>
@@ -423,7 +429,7 @@ function AccountSheet(props: { user: Me; onClose: () => void; onLogout: () => vo
             </div>
             {error && <div class="error">{error}</div>}
             <div class="sheet-actions">
-              <button type="button" class="btn" onClick={() => setView("menu")}>
+              <button type="button" class="btn" onClick={() => { setError(""); setView("menu"); }}>
                 返回
               </button>
               <button class="btn primary" disabled={busy}>
