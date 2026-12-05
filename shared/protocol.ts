@@ -1,0 +1,163 @@
+// 房间 WebSocket 协议与共享类型。
+import * as v from "valibot";
+import type { Orientation, LineReason, Conflict } from "./rules";
+
+export interface Line {
+  id: string;
+  text: string;
+  o: Orientation;
+  x: number;
+  y: number;
+  authorId: string;
+  version: number;
+  createdAt: number;
+  updatedAt: number;
+  deleted: boolean;
+}
+
+export type Role = "owner" | "member";
+
+export interface Member {
+  userId: string;
+  username: string;
+  role: Role;
+  joinedAt: number;
+}
+
+export interface RoomSettings {
+  id: string;
+  name: string;
+  ownerId: string;
+  locked: boolean;
+  allowEditOthers: boolean;
+  inviteCode: string;
+  createdAt: number;
+}
+
+export type Op =
+  | { kind: "place"; text: string; o: Orientation; x: number; y: number }
+  /** 移动 / 旋转 / 改字（text 可选，不传表示文字不变） */
+  | { kind: "move"; lineId: string; baseVersion: number; o: Orientation; x: number; y: number; text?: string }
+  | { kind: "delete"; lineId: string; baseVersion: number }
+  | { kind: "restore"; lineId: string; baseVersion: number };
+
+export interface Presence {
+  /** 正在拖动的待定块（null 表示没有） */
+  drag: { text: string; o: Orientation; x: number; y: number } | null;
+}
+
+// ---------- 客户端 → 服务器 ----------
+
+const int = v.pipe(v.number(), v.integer(), v.minValue(-100000), v.maxValue(100000));
+const orient = v.picklist(["h", "v"]);
+const idStr = v.pipe(v.string(), v.minLength(1), v.maxLength(64));
+
+export const OpSchema = v.variant("kind", [
+  v.object({ kind: v.literal("place"), text: v.pipe(v.string(), v.maxLength(200)), o: orient, x: int, y: int }),
+  v.object({
+    kind: v.literal("move"),
+    lineId: idStr,
+    baseVersion: int,
+    o: orient,
+    x: int,
+    y: int,
+    text: v.optional(v.pipe(v.string(), v.maxLength(200))),
+  }),
+  v.object({ kind: v.literal("delete"), lineId: idStr, baseVersion: int }),
+  v.object({ kind: v.literal("restore"), lineId: idStr, baseVersion: int }),
+]);
+
+export const ClientMsgSchema = v.variant("t", [
+  v.object({ t: v.literal("hello"), lastSeq: v.nullable(int) }),
+  v.object({ t: v.literal("op"), opId: idStr, op: OpSchema }),
+  v.object({
+    t: v.literal("presence"),
+    p: v.object({
+      drag: v.nullable(v.object({ text: v.pipe(v.string(), v.maxLength(200)), o: orient, x: int, y: int })),
+    }),
+  }),
+]);
+
+export type ClientMsg = v.InferOutput<typeof ClientMsgSchema>;
+
+// ---------- 服务器 → 客户端 ----------
+
+export interface OpEvent {
+  seq: number;
+  userId: string;
+  kind: Op["kind"];
+  line: Line;
+}
+
+export type RejectReason =
+  | LineReason
+  | "INVALID_TEXT"
+  | "NOT_FOUND"
+  | "VERSION_STALE"
+  | "FORBIDDEN"
+  | "LOCKED"
+  | "RATE_LIMIT"
+  | "ROOM_FULL"
+  | "BAD_STATE";
+
+export type ServerMsg =
+  | {
+      /** full=true：lines 为全量，客户端替换本地；full=false：保留本地诗句，随后补发 ops */
+      t: "welcome";
+      full: boolean;
+      seq: number;
+      lines: Line[];
+      room: RoomSettings;
+      members: Member[];
+      online: string[];
+      me: { userId: string; role: Role };
+    }
+  | { t: "ops"; events: OpEvent[] }
+  | { t: "ack"; opId: string; seq: number; line: Line }
+  | { t: "reject"; opId: string; reason: RejectReason; message: string; conflicts?: Conflict[] }
+  | { t: "presence"; userId: string; p: Presence | null }
+  | { t: "online"; online: string[] }
+  | { t: "room"; room: RoomSettings }
+  | { t: "members"; members: Member[] }
+  | { t: "closed"; reason: "deleted" | "kicked" | "not_member" }
+  | { t: "pong" };
+
+export const REJECT_TEXT: Record<Exclude<RejectReason, LineReason>, string> = {
+  INVALID_TEXT: "诗句格式不正确",
+  NOT_FOUND: "诗句不存在",
+  VERSION_STALE: "该诗句刚被别人改动过",
+  FORBIDDEN: "没有权限修改这句诗",
+  LOCKED: "房间已被房主锁定",
+  RATE_LIMIT: "操作太快了，请稍候",
+  ROOM_FULL: "房间诗句数量已达上限",
+  BAD_STATE: "当前状态下不能这样操作",
+};
+
+export const LIMITS = {
+  maxLinesPerRoom: 5000,
+  maxMembersPerRoom: 50,
+  maxOwnedRooms: 50,
+  roomNameMax: 24,
+  purgeDays: 30,
+};
+
+// ---------- HTTP API 类型 ----------
+
+export interface RoomSummary {
+  id: string;
+  name: string;
+  ownerId: string;
+  ownerName: string;
+  role: Role;
+  lineCount: number;
+  memberCount: number;
+  createdAt: number;
+  lastActiveAt: number;
+  deletedAt: number | null;
+  purgeAt: number | null;
+}
+
+export interface Me {
+  id: string;
+  username: string;
+}

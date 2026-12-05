@@ -1,0 +1,28 @@
+{
+  "name": "jianbing-web",
+  "private": true,
+  "type": "module",
+  "scripts": {
+    "dev": "vite",
+    "build": "vite build",
+    "typecheck": "tsc -p tsconfig.worker.json && tsc -p tsconfig.client.json",
+    "test": "vitest run",
+    "deploy": "node scripts/deploy.mjs"
+  },
+  "dependencies": {
+    "hono": "^4.13.23",
+    "preact": "^10.29.8",
+    "valibot": "^1.6.0"
+  },
+  "devDependencies": {
+    "@babel/core": "^7.29.17",
+    "@cloudflare/vite-plugin": "^1.72.1",
+    "@cloudflare/vitest-plugin": "^1.10.3",
+    "@cloudflare/workers-types": "^5.20261203.1",
+    "@preact/preset-vite": "^2.10.6",
+    "typescript": "5.9",
+    "vite": "^8.4.1",
+    "vitest": "^5.1.2",
+    "wrangler": "^4.171.0"
+  }
+}

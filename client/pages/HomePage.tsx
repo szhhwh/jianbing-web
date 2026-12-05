@@ -1,0 +1,352 @@
+import { useEffect, useState } from "preact/hooks";
+import { LIMITS, type Me, type RoomSummary } from "../../shared/protocol";
+import { api, errMsg } from "../api";
+import { navigate } from "../router";
+import { Sheet } from "../ui/Sheet";
+import { toast } from "../ui/Toast";
+
+type Lists = { owned: RoomSummary[]; joined: RoomSummary[]; deleted: RoomSummary[] };
+type Tab = keyof Lists;
+
+function ago(ts: number) {
+  const d = Date.now() - ts;
+  if (d < 60_000) return "刚刚";
+  if (d < 3600_000) return `${Math.floor(d / 60_000)} 分钟前`;
+  if (d < 86400_000) return `${Math.floor(d / 3600_000)} 小时前`;
+  if (d < 30 * 86400_000) return `${Math.floor(d / 86400_000)} 天前`;
+  return new Date(ts).toLocaleDateString("zh-CN");
+}
+
+function firstChar(name: string) {
+  return Array.from(name)[0] ?? "诗";
+}
+
+export function HomePage(props: { user: Me; onLogout: () => void }) {
+  const [lists, setLists] = useState<Lists | null>(null);
+  const [error, setError] = useState("");
+  const [tab, setTab] = useState<Tab>(() => (sessionStorage.getItem("jb:tab") as Tab) || "owned");
+  const [creating, setCreating] = useState(false);
+  const [account, setAccount] = useState(false);
+
+  const load = () =>
+    api<Lists>("/api/rooms")
+      .then((r) => {
+        setLists(r);
+        setError("");
+      })
+      .catch((e) => setError(errMsg(e)));
+
+  useEffect(() => {
+    load();
+    const onVis = () => document.visibilityState === "visible" && load();
+    document.addEventListener("visibilitychange", onVis);
+    return () => document.removeEventListener("visibilitychange", onVis);
+  }, []);
+
+  const pickTab = (t: Tab) => {
+    setTab(t);
+    sessionStorage.setItem("jb:tab", t);
+  };
+
+  async function restore(room: RoomSummary) {
+    try {
+      await api(`/api/rooms/${room.id}/restore`, { body: {} });
+      toast(`已恢复「${room.name}」`);
+      load();
+    } catch (e) {
+      toast(errMsg(e), "error");
+    }
+  }
+
+  const items = lists?.[tab] ?? [];
+
+  return (
+    <div class="page">
+      <div class="home-header">
+        <h1>诗词摊煎饼</h1>
+        <button class="btn ghost small" onClick={() => setAccount(true)}>
+          {props.user.username} ▾
+        </button>
+      </div>
+
+      <button class="btn primary block" onClick={() => setCreating(true)}>
+        ＋ 新建房间
+      </button>
+
+      <div class="tabs" role="tablist">
+        <button class={tab === "owned" ? "active" : ""} onClick={() => pickTab("owned")}>
+          我创建的{lists ? ` ${lists.owned.length}` : ""}
+        </button>
+        <button class={tab === "joined" ? "active" : ""} onClick={() => pickTab("joined")}>
+          我加入的{lists ? ` ${lists.joined.length}` : ""}
+        </button>
+        <button class={tab === "deleted" ? "active" : ""} onClick={() => pickTab("deleted")}>
+          最近删除
+        </button>
+      </div>
+
+      {error && (
+        <div class="error">
+          {error}{" "}
+          <a href="#" onClick={(e) => (e.preventDefault(), load())}>
+            重试
+          </a>
+        </div>
+      )}
+      {!lists && !error && (
+        <div class="center-fill" style={{ minHeight: 160 }}>
+          <div class="loader">
+            <span>摊</span>
+            <span>煎</span>
+            <span>饼</span>
+          </div>
+        </div>
+      )}
+      {lists && items.length === 0 && (
+        <div class="empty">
+          {tab === "owned" && "还没有房间，新建一个，邀请朋友一起摊吧"}
+          {tab === "joined" && "还没有加入别人的房间。打开朋友分享的邀请链接即可加入"}
+          {tab === "deleted" && `删除的房间会在这里保留 ${LIMITS.purgeDays} 天，期间可以恢复`}
+        </div>
+      )}
+
+      <div class="room-list" key={tab}>
+        {items.map((r, i) =>
+          tab === "deleted" ? (
+            <div class="room-card" key={r.id} style={{ animationDelay: `${Math.min(i, 10) * 40}ms` }}>
+              <div class="seal" style={{ background: "#9b8f82" }}>
+                {firstChar(r.name)}
+              </div>
+              <div class="meta">
+                <div class="name">{r.name}</div>
+                <div class="sub">
+                  {r.purgeAt ? `${Math.max(1, Math.ceil((r.purgeAt - Date.now()) / 86400_000))} 天后彻底删除` : ""}
+                </div>
+              </div>
+              <button class="btn small" onClick={() => restore(r)}>
+                恢复
+              </button>
+            </div>
+          ) : (
+            <button
+              class="room-card"
+              key={r.id}
+              style={{ animationDelay: `${Math.min(i, 10) * 40}ms` }}
+              onClick={() => navigate(`/r/${r.id}`)}
+            >
+              <div class="seal">{firstChar(r.name)}</div>
+              <div class="meta">
+                <div class="name">{r.name}</div>
+                <div class="sub">
+                  {tab === "joined" ? `房主 ${r.ownerName} · ` : ""}
+                  {r.lineCount} 句 · {r.memberCount} 人 · {ago(r.lastActiveAt)}
+                </div>
+              </div>
+              <span style={{ color: "var(--muted)" }}>›</span>
+            </button>
+          ),
+        )}
+      </div>
+
+      <details class="card rules" style={{ marginTop: 24, boxShadow: "none" }}>
+        <summary style={{ fontWeight: 600 }}>玩法说明</summary>
+        <p>· 在房间里输入一句诗，拖到盘面上放下。诗句可以横排或竖排。</p>
+        <p>· 新句中的字可以和盘面上相同的字交叉共用一格；与不同的字重叠则不能放下。</p>
+        <p>· 同方向的两句不能重叠，也不能首尾紧挨着。</p>
+        <p>· 长按诗句可以拿起移动、旋转或删除；长按某个字可以“以此字接句”；长按空白处可以在此写一句。</p>
+        <p>· 单指拖动盘面，双指缩放。</p>
+      </details>
+
+      {creating && (
+        <CreateRoomSheet
+          onClose={() => setCreating(false)}
+          onCreated={(id) => {
+            setCreating(false);
+            navigate(`/r/${id}`);
+          }}
+        />
+      )}
+      {account && <AccountSheet user={props.user} onClose={() => setAccount(false)} onLogout={props.onLogout} />}
+    </div>
+  );
+}
+
+function CreateRoomSheet(props: { onClose: () => void; onCreated: (id: string) => void }) {
+  const [name, setName] = useState("");
+  const [error, setError] = useState("");
+  const [busy, setBusy] = useState(false);
+  async function submit(e: Event) {
+    e.preventDefault();
+    setBusy(true);
+    setError("");
+    try {
+      const r = await api<{ room: { id: string } }>("/api/rooms", { body: { name } });
+      props.onCreated(r.room.id);
+    } catch (err) {
+      setError(errMsg(err));
+      setBusy(false);
+    }
+  }
+  return (
+    <Sheet title="新建房间" onClose={props.onClose}>
+      <form onSubmit={submit}>
+        <div class="field">
+          <label for="rn">房间名</label>
+          <input
+            id="rn"
+            class="input"
+            value={name}
+            maxLength={LIMITS.roomNameMax * 2}
+            onInput={(e) => setName(e.currentTarget.value)}
+            placeholder="例如：春日诗会"
+            autoFocus
+            required
+          />
+        </div>
+        {error && <div class="error">{error}</div>}
+        <div class="sheet-actions">
+          <button type="button" class="btn" onClick={props.onClose}>
+            取消
+          </button>
+          <button class="btn primary" disabled={busy || !name.trim()}>
+            创建
+          </button>
+        </div>
+      </form>
+    </Sheet>
+  );
+}
+
+function AccountSheet(props: { user: Me; onClose: () => void; onLogout: () => void }) {
+  const [view, setView] = useState<"menu" | "password" | "recovery">("menu");
+  const [oldPw, setOldPw] = useState("");
+  const [newPw, setNewPw] = useState("");
+  const [error, setError] = useState("");
+  const [code, setCode] = useState("");
+  const [busy, setBusy] = useState(false);
+
+  async function logout() {
+    try {
+      await api("/api/auth/logout", { body: {} });
+    } catch {
+      // ignore
+    }
+    props.onLogout();
+    navigate("/login", true);
+  }
+
+  async function changePassword(e: Event) {
+    e.preventDefault();
+    setBusy(true);
+    setError("");
+    try {
+      await api("/api/me/password", { body: { oldPassword: oldPw, newPassword: newPw } });
+      toast("密码已修改，其他设备需要重新登录");
+      props.onClose();
+    } catch (err) {
+      setError(errMsg(err));
+    } finally {
+      setBusy(false);
+    }
+  }
+
+  async function newRecovery(e: Event) {
+    e.preventDefault();
+    setBusy(true);
+    setError("");
+    try {
+      const r = await api<{ recoveryCode: string }>("/api/me/recovery-code", { body: { password: oldPw } });
+      setCode(r.recoveryCode);
+    } catch (err) {
+      setError(errMsg(err));
+    } finally {
+      setBusy(false);
+    }
+  }
+
+  return (
+    <Sheet title={props.user.username} onClose={props.onClose}>
+      {view === "menu" && (
+        <div style={{ display: "flex", flexDirection: "column", gap: 10 }}>
+          <button class="btn block" onClick={() => setView("password")}>
+            修改密码
+          </button>
+          <button class="btn block" onClick={() => setView("recovery")}>
+            重新生成恢复码
+          </button>
+          <button class="btn danger block" onClick={logout}>
+            退出登录
+          </button>
+        </div>
+      )}
+      {view === "password" && (
+        <form onSubmit={changePassword}>
+          <div class="field">
+            <label>原密码</label>
+            <input
+              class="input"
+              type="password"
+              autocomplete="current-password"
+              value={oldPw}
+              onInput={(e) => setOldPw(e.currentTarget.value)}
+              required
+            />
+          </div>
+          <div class="field">
+            <label>新密码（至少 8 位）</label>
+            <input
+              class="input"
+              type="password"
+              autocomplete="new-password"
+              value={newPw}
+              onInput={(e) => setNewPw(e.currentTarget.value)}
+              required
+            />
+          </div>
+          {error && <div class="error">{error}</div>}
+          <div class="sheet-actions">
+            <button type="button" class="btn" onClick={() => setView("menu")}>
+              返回
+            </button>
+            <button class="btn primary" disabled={busy}>
+              保存
+            </button>
+          </div>
+        </form>
+      )}
+      {view === "recovery" &&
+        (code ? (
+          <div>
+            <p class="hint">新的恢复码如下，旧恢复码已失效。请妥善保存。</p>
+            <div class="recovery-code">{code}</div>
+            <button class="btn primary block" onClick={props.onClose}>
+              我已保存
+            </button>
+          </div>
+        ) : (
+          <form onSubmit={newRecovery}>
+            <div class="field">
+              <label>输入当前密码以确认</label>
+              <input
+                class="input"
+                type="password"
+                autocomplete="current-password"
+                value={oldPw}
+                onInput={(e) => setOldPw(e.currentTarget.value)}
+                required
+              />
+            </div>
+            {error && <div class="error">{error}</div>}
+            <div class="sheet-actions">
+              <button type="button" class="btn" onClick={() => setView("menu")}>
+                返回
+              </button>
+              <button class="btn primary" disabled={busy}>
+                生成
+              </button>
+            </div>
+          </form>
+        ))}
+    </Sheet>
+  );
+}

@@ -1,0 +1,535 @@
+import { Hono, type Context } from "hono";
+import { getCookie, setCookie, deleteCookie } from "hono/cookie";
+import { LIMITS, type Me, type RoomSettings, type RoomSummary } from "../shared/protocol";
+import {
+  hashPassword,
+  newRecoveryCode,
+  normalizeRecoveryCode,
+  randomId,
+  randomToken,
+  sha256Hex,
+  timingSafeEqualHex,
+} from "./util";
+
+export { RoomDO } from "./room-do";
+
+type AppEnv = { Bindings: Env; Variables: { user: Me } };
+type Ctx = Context<AppEnv>;
+
+const SESSION_COOKIE = "jb_session";
+const SESSION_TTL = 30 * 24 * 3600 * 1000;
+const DAY = 24 * 3600 * 1000;
+const USERNAME_RE = /^[\p{Script=Han}A-Za-z0-9_]{2,16}$/u;
+
+const app = new Hono<AppEnv>();
+
+// ---------------- 通用 ----------------
+
+app.onError((err, c) => {
+  console.error(err);
+  return c.json({ error: "服务器开小差了，请稍后再试" }, 500);
+});
+
+/** 防跨站：所有非 GET 请求与 WebSocket 都要求同源 Origin。 */
+app.use("/api/*", async (c, next) => {
+  const isWs = c.req.header("Upgrade") === "websocket";
+  if (c.req.method !== "GET" || isWs) {
+    const origin = c.req.header("Origin");
+    if (origin && origin !== new URL(c.req.url).origin) return c.json({ error: "非法来源" }, 403);
+  }
+  await next();
+});
+
+async function readJson<T = Record<string, unknown>>(c: Ctx): Promise<Partial<T>> {
+  try {
+    const body = await c.req.json();
+    return body && typeof body === "object" ? body : {};
+  } catch {
+    return {};
+  }
+}
+
+function str(v: unknown): string {
+  return typeof v === "string" ? v : "";
+}
+
+function clientIp(c: Ctx) {
+  return c.req.header("CF-Connecting-IP") ?? "local";
+}
+
+/** 固定窗口限流，返回是否允许。 */
+async function rateLimit(c: Ctx, key: string, limit: number, windowMs: number): Promise<boolean> {
+  const now = Date.now();
+  const row = await c.env.DB.prepare(
+    `INSERT INTO rate_limits (key, window_start, count) VALUES (?1, ?2, 1)
+     ON CONFLICT(key) DO UPDATE SET
+       count = CASE WHEN ?2 - window_start > ?3 THEN 1 ELSE count + 1 END,
+       window_start = CASE WHEN ?2 - window_start > ?3 THEN ?2 ELSE window_start END
+     RETURNING count`,
+  )
+    .bind(key, now, windowMs)
+    .first<{ count: number }>();
+  return (row?.count ?? 0) <= limit;
+}
+
+// ---------------- 会话 ----------------
+
+async function createSession(c: Ctx, userId: string) {
+  const token = randomToken();
+  const now = Date.now();
+  await c.env.DB.prepare(`INSERT INTO sessions (token_hash, user_id, created_at, expires_at) VALUES (?, ?, ?, ?)`)
+    .bind(await sha256Hex(token), userId, now, now + SESSION_TTL)
+    .run();
+  setSessionCookie(c, token);
+}
+
+function setSessionCookie(c: Ctx, token: string) {
+  const secure = new URL(c.req.url).protocol === "https:";
+  setCookie(c, SESSION_COOKIE, token, {
+    httpOnly: true,
+    secure,
+    sameSite: "Lax",
+    path: "/",
+    maxAge: SESSION_TTL / 1000,
+  });
+}
+
+async function currentUser(c: Ctx): Promise<Me | null> {
+  const token = getCookie(c, SESSION_COOKIE);
+  if (!token || token.length > 128) return null;
+  const hash = await sha256Hex(token);
+  const now = Date.now();
+  const row = await c.env.DB.prepare(
+    `SELECT s.expires_at, u.id, u.username FROM sessions s JOIN users u ON u.id = s.user_id
+     WHERE s.token_hash = ? AND s.expires_at > ?`,
+  )
+    .bind(hash, now)
+    .first<{ expires_at: number; id: string; username: string }>();
+  if (!row) return null;
+  // 滑动续期：剩余不足 15 天时延长
+  if (row.expires_at - now < SESSION_TTL / 2) {
+    await c.env.DB.prepare(`UPDATE sessions SET expires_at = ? WHERE token_hash = ?`)
+      .bind(now + SESSION_TTL, hash)
+      .run();
+    setSessionCookie(c, token);
+  }
+  return { id: row.id, username: row.username };
+}
+
+const requireUser = async (c: Ctx, next: () => Promise<void>) => {
+  const user = await currentUser(c);
+  if (!user) return c.json({ error: "请先登录" }, 401);
+  c.set("user", user);
+  await next();
+};
+
+// ---------------- 账号 ----------------
+
+function validatePassword(pw: string): string | null {
+  if (pw.length < 8) return "密码至少 8 位";
+  if (pw.length > 128) return "密码太长";
+  return null;
+}
+
+app.post("/api/auth/register", async (c) => {
+  const body = await readJson(c);
+  const username = str(body.username).normalize("NFC").trim();
+  const password = str(body.password);
+  if (!USERNAME_RE.test(username)) return c.json({ error: "用户名为 2–16 位汉字、字母、数字或下划线" }, 400);
+  const pwErr = validatePassword(password);
+  if (pwErr) return c.json({ error: pwErr }, 400);
+  if (!(await rateLimit(c, `reg:${clientIp(c)}`, 10, 3600_000)))
+    return c.json({ error: "注册太频繁，请稍后再试" }, 429);
+
+  const key = username.toLowerCase();
+  const exists = await c.env.DB.prepare(`SELECT 1 FROM users WHERE username_key = ?`).bind(key).first();
+  if (exists) return c.json({ error: "该用户名已被使用" }, 409);
+
+  const { hash, salt } = await hashPassword(password);
+  const recoveryCode = newRecoveryCode();
+  const id = randomId(12);
+  try {
+    await c.env.DB.prepare(
+      `INSERT INTO users (id, username, username_key, pw_hash, pw_salt, recovery_hash, created_at)
+       VALUES (?, ?, ?, ?, ?, ?, ?)`,
+    )
+      .bind(id, username, key, hash, salt, await sha256Hex(normalizeRecoveryCode(recoveryCode)), Date.now())
+      .run();
+  } catch {
+    return c.json({ error: "该用户名已被使用" }, 409);
+  }
+  await createSession(c, id);
+  return c.json({ user: { id, username }, recoveryCode });
+});
+
+app.post("/api/auth/login", async (c) => {
+  const body = await readJson(c);
+  const username = str(body.username).normalize("NFC").trim();
+  const password = str(body.password);
+  const key = username.toLowerCase();
+  if (!(await rateLimit(c, `login:${clientIp(c)}:${key}`, 10, 600_000)))
+    return c.json({ error: "尝试次数过多，请 10 分钟后再试" }, 429);
+  const user = await c.env.DB.prepare(`SELECT id, username, pw_hash, pw_salt FROM users WHERE username_key = ?`)
+    .bind(key)
+    .first<{ id: string; username: string; pw_hash: string; pw_salt: string }>();
+  if (!user) {
+    await hashPassword(password); // 统一耗时，避免枚举用户名
+    return c.json({ error: "用户名或密码错误" }, 401);
+  }
+  const { hash } = await hashPassword(password, user.pw_salt);
+  if (!timingSafeEqualHex(hash, user.pw_hash)) return c.json({ error: "用户名或密码错误" }, 401);
+  await createSession(c, user.id);
+  return c.json({ user: { id: user.id, username: user.username } });
+});
+
+app.post("/api/auth/logout", async (c) => {
+  const token = getCookie(c, SESSION_COOKIE);
+  if (token) await c.env.DB.prepare(`DELETE FROM sessions WHERE token_hash = ?`).bind(await sha256Hex(token)).run();
+  deleteCookie(c, SESSION_COOKIE, { path: "/" });
+  return c.json({ ok: true });
+});
+
+app.post("/api/auth/recover", async (c) => {
+  const body = await readJson(c);
+  const key = str(body.username).normalize("NFC").trim().toLowerCase();
+  const code = normalizeRecoveryCode(str(body.recoveryCode));
+  const password = str(body.newPassword);
+  const pwErr = validatePassword(password);
+  if (pwErr) return c.json({ error: pwErr }, 400);
+  if (!(await rateLimit(c, `recover:${clientIp(c)}`, 10, 3600_000)))
+    return c.json({ error: "尝试次数过多，请稍后再试" }, 429);
+  const user = await c.env.DB.prepare(`SELECT id, username, recovery_hash FROM users WHERE username_key = ?`)
+    .bind(key)
+    .first<{ id: string; username: string; recovery_hash: string }>();
+  if (!user || !timingSafeEqualHex(await sha256Hex(code), user.recovery_hash))
+    return c.json({ error: "用户名或恢复码不正确" }, 401);
+  const { hash, salt } = await hashPassword(password);
+  const recoveryCode = newRecoveryCode();
+  await c.env.DB.batch([
+    c.env.DB.prepare(`UPDATE users SET pw_hash = ?, pw_salt = ?, recovery_hash = ? WHERE id = ?`).bind(
+      hash,
+      salt,
+      await sha256Hex(normalizeRecoveryCode(recoveryCode)),
+      user.id,
+    ),
+    c.env.DB.prepare(`DELETE FROM sessions WHERE user_id = ?`).bind(user.id),
+  ]);
+  await createSession(c, user.id);
+  return c.json({ user: { id: user.id, username: user.username }, recoveryCode });
+});
+
+app.get("/api/me", async (c) => {
+  const user = await currentUser(c);
+  return c.json({ user });
+});
+
+app.post("/api/me/password", requireUser, async (c) => {
+  const body = await readJson(c);
+  const me = c.get("user");
+  const oldPw = str(body.oldPassword);
+  const newPw = str(body.newPassword);
+  const pwErr = validatePassword(newPw);
+  if (pwErr) return c.json({ error: pwErr }, 400);
+  if (!(await rateLimit(c, `pw:${me.id}`, 10, 600_000))) return c.json({ error: "尝试次数过多" }, 429);
+  const row = await c.env.DB.prepare(`SELECT pw_hash, pw_salt FROM users WHERE id = ?`)
+    .bind(me.id)
+    .first<{ pw_hash: string; pw_salt: string }>();
+  const { hash: oldHash } = await hashPassword(oldPw, row!.pw_salt);
+  if (!timingSafeEqualHex(oldHash, row!.pw_hash)) return c.json({ error: "原密码不正确" }, 401);
+  const { hash, salt } = await hashPassword(newPw);
+  await c.env.DB.batch([
+    c.env.DB.prepare(`UPDATE users SET pw_hash = ?, pw_salt = ? WHERE id = ?`).bind(hash, salt, me.id),
+    c.env.DB.prepare(`DELETE FROM sessions WHERE user_id = ?`).bind(me.id),
+  ]);
+  await createSession(c, me.id);
+  return c.json({ ok: true });
+});
+
+app.post("/api/me/recovery-code", requireUser, async (c) => {
+  const me = c.get("user");
+  const body = await readJson(c);
+  const row = await c.env.DB.prepare(`SELECT pw_hash, pw_salt FROM users WHERE id = ?`)
+    .bind(me.id)
+    .first<{ pw_hash: string; pw_salt: string }>();
+  const { hash } = await hashPassword(str(body.password), row!.pw_salt);
+  if (!timingSafeEqualHex(hash, row!.pw_hash)) return c.json({ error: "密码不正确" }, 401);
+  const recoveryCode = newRecoveryCode();
+  await c.env.DB.prepare(`UPDATE users SET recovery_hash = ? WHERE id = ?`)
+    .bind(await sha256Hex(normalizeRecoveryCode(recoveryCode)), me.id)
+    .run();
+  return c.json({ recoveryCode });
+});
+
+// ---------------- 房间 ----------------
+
+const ROOM_ID_RE = /^[a-z0-9]{6,16}$/;
+
+function roomStub(env: Env, roomId: string) {
+  return env.ROOM.get(env.ROOM.idFromName(roomId));
+}
+
+type RoomRow = {
+  id: string;
+  name: string;
+  owner_id: string;
+  owner_name: string;
+  role: string | null;
+  line_count: number;
+  member_count: number;
+  created_at: number;
+  last_active_at: number;
+  deleted_at: number | null;
+  purge_at: number | null;
+};
+
+function toSummary(r: RoomRow, meId: string): RoomSummary {
+  return {
+    id: r.id,
+    name: r.name,
+    ownerId: r.owner_id,
+    ownerName: r.owner_name,
+    role: r.owner_id === meId ? "owner" : "member",
+    lineCount: r.line_count,
+    memberCount: r.member_count,
+    createdAt: r.created_at,
+    lastActiveAt: r.last_active_at,
+    deletedAt: r.deleted_at,
+    purgeAt: r.purge_at,
+  };
+}
+
+function validRoomName(name: string): string | null {
+  const n = name.normalize("NFC").trim();
+  if (!n) return null;
+  if (Array.from(n).length > LIMITS.roomNameMax) return null;
+  return n;
+}
+
+app.get("/api/rooms", requireUser, async (c) => {
+  const me = c.get("user");
+  const now = Date.now();
+  const base = `SELECT r.*, u.username AS owner_name FROM rooms r JOIN users u ON u.id = r.owner_id`;
+  const [owned, joined, deleted] = await c.env.DB.batch<RoomRow>([
+    c.env.DB.prepare(`${base} WHERE r.owner_id = ? AND r.deleted_at IS NULL ORDER BY r.last_active_at DESC`).bind(
+      me.id,
+    ),
+    c.env.DB.prepare(
+      `SELECT r.*, u.username AS owner_name FROM room_members m
+       JOIN rooms r ON r.id = m.room_id JOIN users u ON u.id = r.owner_id
+       WHERE m.user_id = ? AND r.owner_id != ? AND r.deleted_at IS NULL ORDER BY m.last_visit_at DESC`,
+    ).bind(me.id, me.id),
+    c.env.DB.prepare(
+      `${base} WHERE r.owner_id = ? AND r.deleted_at IS NOT NULL AND r.purge_at > ? ORDER BY r.deleted_at DESC`,
+    ).bind(me.id, now),
+  ]);
+  return c.json({
+    owned: owned.results.map((r) => toSummary(r, me.id)),
+    joined: joined.results.map((r) => toSummary(r, me.id)),
+    deleted: deleted.results.map((r) => toSummary(r, me.id)),
+  });
+});
+
+app.post("/api/rooms", requireUser, async (c) => {
+  const me = c.get("user");
+  const body = await readJson(c);
+  const name = validRoomName(str(body.name));
+  if (!name) return c.json({ error: `房间名为 1–${LIMITS.roomNameMax} 个字` }, 400);
+  const count = await c.env.DB.prepare(`SELECT COUNT(*) AS n FROM rooms WHERE owner_id = ? AND deleted_at IS NULL`)
+    .bind(me.id)
+    .first<{ n: number }>();
+  if ((count?.n ?? 0) >= LIMITS.maxOwnedRooms) return c.json({ error: "你创建的房间数量已达上限" }, 409);
+
+  const now = Date.now();
+  const room: RoomSettings = {
+    id: randomId(10),
+    name,
+    ownerId: me.id,
+    locked: false,
+    allowEditOthers: false,
+    inviteCode: randomId(8),
+    createdAt: now,
+  };
+  await c.env.DB.batch([
+    c.env.DB.prepare(
+      `INSERT INTO rooms (id, owner_id, name, created_at, last_active_at, line_count, member_count)
+       VALUES (?, ?, ?, ?, ?, 0, 1)`,
+    ).bind(room.id, me.id, name, now, now),
+    c.env.DB.prepare(
+      `INSERT INTO room_members (room_id, user_id, role, joined_at, last_visit_at) VALUES (?, ?, 'owner', ?, ?)`,
+    ).bind(room.id, me.id, now, now),
+  ]);
+  try {
+    await roomStub(c.env, room.id).init(room, { userId: me.id, username: me.username });
+  } catch (e) {
+    await c.env.DB.prepare(`DELETE FROM rooms WHERE id = ?`).bind(room.id).run();
+    throw e;
+  }
+  return c.json({ room: { id: room.id, name } });
+});
+
+/** 未加入时查看邀请信息 */
+app.get("/api/rooms/:id/preview", requireUser, async (c) => {
+  const id = c.req.param("id") ?? "";
+  if (!ROOM_ID_RE.test(id)) return c.json({ error: "房间不存在" }, 404);
+  const r = await roomStub(c.env, id).preview(c.req.query("c") ?? "");
+  if (!r.ok) return c.json({ error: r.error }, r.status as 403);
+  const owner = await c.env.DB.prepare(
+    `SELECT u.username FROM rooms r JOIN users u ON u.id = r.owner_id WHERE r.id = ?`,
+  )
+    .bind(id)
+    .first<{ username: string }>();
+  return c.json({ name: r.name, memberCount: r.memberCount, ownerName: owner?.username ?? "" });
+});
+
+app.post("/api/rooms/:id/join", requireUser, async (c) => {
+  const me = c.get("user");
+  const id = c.req.param("id") ?? "";
+  if (!ROOM_ID_RE.test(id)) return c.json({ error: "房间不存在" }, 404);
+  const body = await readJson(c);
+  const r = await roomStub(c.env, id).join(me.id, me.username, str(body.code));
+  if (!r.ok) return c.json({ error: r.error }, r.status as 403);
+  const now = Date.now();
+  await c.env.DB.batch([
+    c.env.DB.prepare(
+      `INSERT INTO room_members (room_id, user_id, role, joined_at, last_visit_at) VALUES (?, ?, ?, ?, ?)
+       ON CONFLICT(room_id, user_id) DO UPDATE SET last_visit_at = excluded.last_visit_at`,
+    ).bind(id, me.id, r.role, now, now),
+    c.env.DB.prepare(`UPDATE rooms SET member_count = ? WHERE id = ?`).bind(r.memberCount, id),
+  ]);
+  return c.json({ ok: true, role: r.role });
+});
+
+app.get("/api/rooms/:id", requireUser, async (c) => {
+  const id = c.req.param("id") ?? "";
+  if (!ROOM_ID_RE.test(id)) return c.json({ error: "房间不存在" }, 404);
+  const r = await roomStub(c.env, id).info(c.get("user").id);
+  if (!r.ok) return c.json({ error: r.error }, r.status as 403);
+  return c.json({ room: r.room, role: r.role, members: r.members });
+});
+
+app.patch("/api/rooms/:id", requireUser, async (c) => {
+  const id = c.req.param("id") ?? "";
+  if (!ROOM_ID_RE.test(id)) return c.json({ error: "房间不存在" }, 404);
+  const body = await readJson(c);
+  const patch: { name?: string; locked?: boolean; allowEditOthers?: boolean } = {};
+  if (body.name !== undefined) {
+    const name = validRoomName(str(body.name));
+    if (!name) return c.json({ error: `房间名为 1–${LIMITS.roomNameMax} 个字` }, 400);
+    patch.name = name;
+  }
+  if (typeof body.locked === "boolean") patch.locked = body.locked;
+  if (typeof body.allowEditOthers === "boolean") patch.allowEditOthers = body.allowEditOthers;
+  const r = await roomStub(c.env, id).updateSettings(c.get("user").id, patch);
+  if (!r.ok) return c.json({ error: r.error }, r.status as 403);
+  if (patch.name) await c.env.DB.prepare(`UPDATE rooms SET name = ? WHERE id = ?`).bind(patch.name, id).run();
+  return c.json({ room: r.room });
+});
+
+app.post("/api/rooms/:id/invite/reset", requireUser, async (c) => {
+  const id = c.req.param("id") ?? "";
+  if (!ROOM_ID_RE.test(id)) return c.json({ error: "房间不存在" }, 404);
+  const r = await roomStub(c.env, id).resetInvite(c.get("user").id);
+  if (!r.ok) return c.json({ error: r.error }, r.status as 403);
+  return c.json({ room: r.room });
+});
+
+async function removeMember(c: Ctx, roomId: string, targetId: string) {
+  const r = await roomStub(c.env, roomId).removeMember(c.get("user").id, targetId);
+  if (!r.ok) return c.json({ error: r.error }, r.status as 403);
+  await c.env.DB.batch([
+    c.env.DB.prepare(`DELETE FROM room_members WHERE room_id = ? AND user_id = ?`).bind(roomId, targetId),
+    c.env.DB.prepare(`UPDATE rooms SET member_count = ? WHERE id = ?`).bind(r.memberCount, roomId),
+  ]);
+  return c.json({ ok: true });
+}
+
+app.post("/api/rooms/:id/kick", requireUser, async (c) => {
+  const id = c.req.param("id") ?? "";
+  if (!ROOM_ID_RE.test(id)) return c.json({ error: "房间不存在" }, 404);
+  const body = await readJson(c);
+  const target = str(body.userId);
+  if (!target || target === c.get("user").id) return c.json({ error: "参数错误" }, 400);
+  return removeMember(c, id, target);
+});
+
+app.post("/api/rooms/:id/leave", requireUser, async (c) => {
+  const id = c.req.param("id") ?? "";
+  if (!ROOM_ID_RE.test(id)) return c.json({ error: "房间不存在" }, 404);
+  return removeMember(c, id, c.get("user").id);
+});
+
+app.delete("/api/rooms/:id", requireUser, async (c) => {
+  const id = c.req.param("id") ?? "";
+  if (!ROOM_ID_RE.test(id)) return c.json({ error: "房间不存在" }, 404);
+  const me = c.get("user");
+  const body = await readJson(c);
+  const row = await c.env.DB.prepare(`SELECT name, owner_id FROM rooms WHERE id = ? AND deleted_at IS NULL`)
+    .bind(id)
+    .first<{ name: string; owner_id: string }>();
+  if (!row) return c.json({ error: "房间不存在" }, 404);
+  if (row.owner_id !== me.id) return c.json({ error: "只有房主可以删除房间" }, 403);
+  if (str(body.confirmName).trim() !== row.name) return c.json({ error: "房间名不匹配" }, 400);
+  const now = Date.now();
+  const purgeAt = now + LIMITS.purgeDays * DAY;
+  const r = await roomStub(c.env, id).softDelete(me.id, purgeAt);
+  if (!r.ok) return c.json({ error: r.error }, r.status as 403);
+  await c.env.DB.prepare(`UPDATE rooms SET deleted_at = ?, purge_at = ? WHERE id = ?`).bind(now, purgeAt, id).run();
+  return c.json({ ok: true, purgeAt });
+});
+
+app.post("/api/rooms/:id/restore", requireUser, async (c) => {
+  const id = c.req.param("id") ?? "";
+  if (!ROOM_ID_RE.test(id)) return c.json({ error: "房间不存在" }, 404);
+  const me = c.get("user");
+  const row = await c.env.DB.prepare(`SELECT owner_id, purge_at FROM rooms WHERE id = ? AND deleted_at IS NOT NULL`)
+    .bind(id)
+    .first<{ owner_id: string; purge_at: number }>();
+  if (!row || row.purge_at <= Date.now()) return c.json({ error: "房间不存在或已被彻底删除" }, 404);
+  if (row.owner_id !== me.id) return c.json({ error: "只有房主可以恢复房间" }, 403);
+  const r = await roomStub(c.env, id).restoreRoom(me.id);
+  if (!r.ok) return c.json({ error: r.error }, r.status as 403);
+  await c.env.DB.prepare(`UPDATE rooms SET deleted_at = NULL, purge_at = NULL, last_active_at = ? WHERE id = ?`)
+    .bind(Date.now(), id)
+    .run();
+  return c.json({ ok: true });
+});
+
+app.get("/api/rooms/:id/ws", async (c) => {
+  if (c.req.header("Upgrade") !== "websocket") return c.json({ error: "需要 WebSocket" }, 426);
+  const id = c.req.param("id") ?? "";
+  if (!ROOM_ID_RE.test(id)) return c.json({ error: "房间不存在" }, 404);
+  const user = await currentUser(c);
+  if (!user) return c.json({ error: "请先登录" }, 401);
+  const req = new Request(c.req.raw);
+  req.headers.set("X-JB-User-Id", user.id);
+  req.headers.set("X-JB-Username", encodeURIComponent(user.username));
+  return roomStub(c.env, id).fetch(req);
+});
+
+app.all("/api/*", (c) => c.json({ error: "接口不存在" }, 404));
+
+// ---------------- 定时清理 ----------------
+
+async function scheduled(_controller: ScheduledController, env: Env) {
+  const now = Date.now();
+  const due = await env.DB.prepare(`SELECT id FROM rooms WHERE purge_at IS NOT NULL AND purge_at <= ?`)
+    .bind(now)
+    .all<{ id: string }>();
+  for (const { id } of due.results) {
+    try {
+      await roomStub(env, id).purgeIfDue();
+      await env.DB.prepare(`DELETE FROM rooms WHERE id = ?`).bind(id).run();
+    } catch (e) {
+      console.error("purge failed", id, e);
+    }
+  }
+  await env.DB.batch([
+    env.DB.prepare(`DELETE FROM sessions WHERE expires_at <= ?`).bind(now),
+    env.DB.prepare(`DELETE FROM rate_limits WHERE window_start <= ?`).bind(now - DAY),
+  ]);
+}
+
+export default {
+  fetch: app.fetch,
+  scheduled,
+} satisfies ExportedHandler<Env>;
