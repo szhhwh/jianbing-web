@@ -1,1 +1,53 @@
-<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 64 64"><rect width="64" height="64" rx="14" fill="#b5412c"/><text x="32" y="45" font-size="38" text-anchor="middle" fill="#fff" font-family="KaiTi, STKaiti, serif">诗</text></svg>
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 64 64">
+  <defs>
+    <linearGradient id="board" x1="0" y1="0" x2="1" y2="1">
+      <stop stop-color="#db7650" />
+      <stop offset="1" stop-color="#a3342c" />
+    </linearGradient>
+    <linearGradient id="crepe" x1="0" y1="0" x2="0.8" y2="1">
+      <stop stop-color="#fff0a6" />
+      <stop offset=".6" stop-color="#ffcf71" />
+      <stop offset="1" stop-color="#f2a849" />
+    </linearGradient>
+    <clipPath id="board-edges">
+      <rect width="64" height="64" rx="15" />
+    </clipPath>
+  </defs>
+
+  <g clip-path="url(#board-edges)">
+    <path d="M0 0h64v64H0z" fill="url(#board)" />
+    <path d="M14 0v64M26 0v64M38 0v64M50 0v64M0 14h64M0 26h64M0 38h64M0 50h64"
+      fill="none" stroke="#ffdfae" stroke-opacity=".18" />
+  </g>
+
+  <ellipse cx="32" cy="49.5" rx="18" ry="4" fill="#6f261f" opacity=".24" />
+  <path d="M49 14v7m-3.5-3.5h7M14 40v5m-2.5-2.5h5"
+    fill="none" stroke="#ffe6a5" stroke-width="1.7" stroke-linecap="round" />
+
+  <g transform="rotate(-11 32 33)" stroke="#632e22" stroke-width="2.1" stroke-linejoin="round">
+    <path d="M16.5 26.5v-5.8c0-3.8 2.3-6.1 6.2-6.1l19.7.9c4 .2 6.1 2.6 5.7 6.6l-.4 4.4z"
+      fill="#eaa658" />
+    <path d="M19 23c2.6-2 4.4-3.5 7.2-2.4 1.2.5 2.2.2 3.3-.7 1.8-1.4 4.1-1.3 5.8.3
+      1 .9 2 1.1 3.3.5 2.7-1.1 5.5-.3 7.2 2.2l-.3 4H19z"
+      fill="#8cba64" stroke-width="1.65" />
+    <path d="M15.6 24.7c.6-1.9 2.7-2.6 4.6-1.7 7.5 3.7 15.8 3.7 23.7.1
+      2.5-1.2 4.8 0 5.1 2.4l-.7 16.2c-.2 4.9-2.7 7.2-7.2 7.3l-18.4.7
+      c-4.4.1-7.1-2.6-7.3-6.6l-.6-15.3c0-1.3.3-2.3.8-3.1z"
+      fill="url(#crepe)" />
+    <path d="M46.8 37.9c-2.4 4.8-5.4 8.2-9.2 9.9l4.2-.1c3.5-.2 5.1-2.2 5.2-5.8z"
+      fill="#e68c39" stroke="none" />
+    <path d="M19.3 29.9c.8-1.5 2-2.2 3.6-1.9" fill="none" stroke="#fff5bf"
+      stroke-width="1.6" stroke-linecap="round" />
+
+    <g stroke="none">
+      <ellipse cx="20.8" cy="37.6" rx="2.8" ry="1.5" fill="#eb8464" />
+      <ellipse cx="42.9" cy="37.4" rx="2.8" ry="1.5" fill="#eb8464" />
+      <ellipse cx="25.4" cy="34.1" rx="1.65" ry="2.15" fill="#51251e" />
+      <ellipse cx="38.3" cy="33.9" rx="1.65" ry="2.15" fill="#51251e" />
+      <circle cx="20.2" cy="43.1" r=".9" fill="#c9793c" />
+      <circle cx="44" cy="29.8" r=".85" fill="#c9793c" />
+      <circle cx="23.2" cy="44.9" r=".65" fill="#c9793c" />
+    </g>
+    <path d="M28.8 37.6q3 4.3 6 0" fill="none" stroke="#51251e" stroke-width="1.55" stroke-linecap="round" />
+  </g>
+</svg>
