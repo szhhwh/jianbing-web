@@ -526,19 +526,6 @@ a {
   background: #c9bfb2;
 }
 
-.conn-banner {
-  position: absolute;
-  top: calc(56px + var(--safe-t));
-  left: 50%;
-  transform: translateX(-50%);
-  background: #8a5a14;
-  color: #fff;
-  font-size: 13px;
-  padding: 5px 14px;
-  border-radius: 0 0 12px 12px;
-  z-index: 9;
-}
-
 .zoom-ctrl {
   position: absolute;
   right: 10px;
@@ -765,6 +752,26 @@ a {
   font-size: 18px;
 }
 
+.connection-screen {
+  position: fixed;
+  inset: 0;
+  z-index: 110;
+  display: grid;
+  place-items: center;
+  background: var(--paper);
+  padding: calc(20px + var(--safe-t)) 20px calc(20px + var(--safe-b));
+  text-align: center;
+}
+.connection-screen h1 {
+  margin: 0;
+  font-family: var(--kai);
+  font-size: 24px;
+}
+.connection-screen p {
+  margin: 12px 0 18px;
+  color: var(--ink-2);
+}
+
 .rules p {
   margin: 6px 0;
   font-size: 14px;
@@ -907,15 +914,6 @@ a {
     color: var(--accent);
   }
 }
-.conn-banner {
-  animation: drop-in 0.3s cubic-bezier(0.2, 1, 0.3, 1);
-}
-@keyframes drop-in {
-  from {
-    transform: translate(-50%, -100%);
-  }
-}
-
 /* 空盘提示 */
 .empty-hint {
   position: absolute;

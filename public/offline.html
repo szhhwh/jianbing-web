@@ -1,0 +1,186 @@
+<!doctype html>
+<html lang="zh-CN">
+  <head>
+    <meta charset="utf-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover" />
+    <meta name="theme-color" content="#f4eee2" />
+    <title>网络已断开 · 诗词摊煎饼</title>
+    <style>
+      * { box-sizing: border-box; }
+
+      :root {
+        color-scheme: light;
+        --paper: #f4eee2;
+        --card: #fffdf8;
+        --ink: #2b2622;
+        --muted: #6d6055;
+        --accent: #b5412c;
+        --accent-dark: #93321f;
+        --kai: "Kaiti SC", STKaiti, KaiTi, "Songti SC", "Noto Serif CJK SC", serif;
+        font-family: system-ui, -apple-system, "PingFang SC", sans-serif;
+      }
+
+      body {
+        display: grid;
+        place-items: center;
+        min-height: 100vh;
+        min-height: 100svh;
+        margin: 0;
+        padding: max(24px, env(safe-area-inset-top)) max(20px, env(safe-area-inset-right))
+          max(24px, env(safe-area-inset-bottom)) max(20px, env(safe-area-inset-left));
+        background: radial-gradient(ellipse at 50% 18%, #fff9ee, transparent 65%), var(--paper);
+        color: var(--ink);
+      }
+
+      main {
+        width: min(100%, 420px);
+        padding: clamp(22px, 6vw, 32px);
+        border: 1px solid #e4d7c4;
+        border-radius: 26px;
+        background: var(--card);
+        box-shadow: 0 16px 46px #50382215, 0 2px 6px #5038220b;
+      }
+
+      .brand {
+        margin: 0 0 18px;
+        color: var(--accent-dark);
+        font-family: var(--kai);
+        font-size: 17px;
+        font-weight: 700;
+        letter-spacing: 0.12em;
+      }
+
+      .board {
+        position: relative;
+        display: grid;
+        place-items: center;
+        height: 154px;
+        isolation: isolate;
+        overflow: hidden;
+        border: 1px solid #eadcc7;
+        border-radius: 16px;
+        background:
+          linear-gradient(90deg, #e8dac4 1px, transparent 1px) center / 30px 30px,
+          linear-gradient(#e8dac4 1px, transparent 1px) center / 30px 30px,
+          #f8f0e3;
+      }
+
+      .board::before,
+      .board::after {
+        position: absolute;
+        z-index: -1;
+        width: 44px;
+        aspect-ratio: 1;
+        border-radius: 9px;
+        content: "";
+      }
+
+      .board::before {
+        left: calc(50% - 104px);
+        top: 26px;
+        border: 1px solid #d6b994;
+        background: #eedcc0;
+        transform: rotate(-12deg);
+      }
+
+      .board::after {
+        right: calc(50% - 106px);
+        bottom: 21px;
+        border: 1px dashed #bb906b;
+        background: #fff8ec;
+        transform: rotate(11deg);
+      }
+
+      .tile {
+        position: relative;
+        display: grid;
+        place-items: center;
+        width: 74px;
+        aspect-ratio: 1;
+        border: 1px solid #a83824;
+        border-radius: 17px;
+        background: linear-gradient(145deg, #c1543e, var(--accent));
+        color: #fff7e6;
+        box-shadow: 0 4px #923421, 0 10px 14px #85392238;
+        transform: rotate(-7deg);
+      }
+
+      .signal {
+        position: relative;
+        width: 42px;
+        height: 34px;
+        background: radial-gradient(circle at 50% 82%, currentColor 2.5px, transparent 3px);
+      }
+
+      .signal::before,
+      .signal::after {
+        position: absolute;
+        left: 50%;
+        width: 36px;
+        height: 25px;
+        border: 3px solid transparent;
+        border-top-color: currentColor;
+        border-radius: 50%;
+        transform: translateX(-50%);
+        content: "";
+      }
+
+      .signal::after { top: 9px; width: 22px; height: 15px; }
+
+      .tile::after {
+        position: absolute;
+        width: 43px;
+        height: 3px;
+        border-radius: 2px;
+        background: currentColor;
+        box-shadow: 0 -2px #bd4b35;
+        transform: rotate(45deg);
+        content: "";
+      }
+
+      h1 {
+        margin: 24px 0 8px;
+        font-family: var(--kai);
+        font-size: clamp(28px, 7vw, 34px);
+        line-height: 1.25;
+      }
+
+      .help {
+        margin: 0 0 24px;
+        color: var(--muted);
+        font-size: 15px;
+        line-height: 1.65;
+      }
+
+      button {
+        width: 100%;
+        min-height: 48px;
+        padding: 10px 18px;
+        border: 0;
+        border-radius: 11px;
+        background: var(--accent);
+        color: #fff;
+        font: inherit;
+        font-weight: 650;
+        cursor: pointer;
+      }
+
+      button:hover, button:active { background: var(--accent-dark); }
+      button:focus-visible { outline: 2px solid var(--accent-dark); outline-offset: 3px; }
+    </style>
+  </head>
+  <body>
+    <main>
+      <p class="brand">诗词摊煎饼</p>
+      <div class="board" aria-hidden="true">
+        <span class="tile"><span class="signal"></span></span>
+      </div>
+      <h1>网络已断开</h1>
+      <p class="help">游戏需要联网。请检查网络连接后重试。</p>
+      <button type="button" id="retry">重新连接</button>
+    </main>
+    <script>
+      document.getElementById("retry").addEventListener("click", () => location.reload());
+    </script>
+  </body>
+</html>

@@ -7,7 +7,10 @@ export class ApiError extends Error {
   }
 }
 
-export async function api<T = any>(path: string, opts: { method?: string; body?: unknown } = {}): Promise<T> {
+export async function api<T = any>(
+  path: string,
+  opts: { method?: string; body?: unknown; signal?: AbortSignal; cache?: RequestCache } = {},
+): Promise<T> {
   const method = opts.method ?? (opts.body !== undefined ? "POST" : "GET");
   let res: Response;
   try {
@@ -16,6 +19,8 @@ export async function api<T = any>(path: string, opts: { method?: string; body?:
       headers: opts.body !== undefined ? { "Content-Type": "application/json" } : {},
       body: opts.body !== undefined ? JSON.stringify(opts.body) : undefined,
       credentials: "same-origin",
+      signal: opts.signal,
+      cache: opts.cache,
     });
   } catch {
     throw new ApiError(0, "网络连接失败，请检查网络");

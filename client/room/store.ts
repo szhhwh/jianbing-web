@@ -194,7 +194,7 @@ export class RoomStore {
   // ---------------- 连接 ----------------
 
   connect() {
-    if (this.disposed || this.status === "ended") return;
+    if (this.disposed || this.status === "ended" || !navigator.onLine) return;
     if (this.ws && (this.ws.readyState === WebSocket.OPEN || this.ws.readyState === WebSocket.CONNECTING)) return;
     if (this.retryTimer) {
       clearTimeout(this.retryTimer);
@@ -204,6 +204,7 @@ export class RoomStore {
     const ws = new WebSocket(`${proto}://${location.host}/api/rooms/${this.roomId}/ws`);
     this.ws = ws;
     ws.onopen = () => {
+      if (this.ws !== ws) return;
       this.retry = 0;
       this.send({ t: "hello", lastSeq: this.seq });
       if (this.pingTimer) clearInterval(this.pingTimer);
@@ -212,6 +213,7 @@ export class RoomStore {
       }, 25_000);
     };
     ws.onmessage = (e) => {
+      if (this.ws !== ws) return;
       try {
         this.handle(JSON.parse(e.data as string) as ServerMsg);
       } catch (err) {
@@ -220,23 +222,42 @@ export class RoomStore {
     };
     ws.onclose = (e) => {
       if (this.ws !== ws) return;
-      this.ws = null;
-      if (this.pingTimer) clearInterval(this.pingTimer);
+      this.closeSocket();
       if (e.code === 4403 || e.code === 4410 || this.status === "ended") {
         this.status = "ended";
         this.endReason ??= e.code === 4410 ? "deleted" : "not_member";
         this.emit();
         return;
       }
-      this.status = "reconnecting";
-      this.online.clear();
-      this.emit();
+      this.markReconnecting();
       this.scheduleReconnect();
     };
   }
 
+  pause() {
+    if (this.status === "ended") return;
+    this.closeSocket();
+    this.markReconnecting();
+  }
+
+  private closeSocket() {
+    const ws = this.ws;
+    this.ws = null;
+    if (this.pingTimer) {
+      clearInterval(this.pingTimer);
+      this.pingTimer = null;
+    }
+    ws?.close();
+  }
+
+  private markReconnecting() {
+    this.status = "reconnecting";
+    this.online.clear();
+    this.emit();
+  }
+
   private scheduleReconnect() {
-    if (this.disposed || this.retryTimer) return;
+    if (this.disposed || this.retryTimer || !navigator.onLine) return;
     const delay = Math.min(10_000, 500 * 2 ** this.retry) * (0.7 + Math.random() * 0.6);
     this.retry++;
     this.retryTimer = setTimeout(() => {
@@ -259,11 +280,8 @@ export class RoomStore {
   dispose() {
     this.disposed = true;
     if (this.retryTimer) clearTimeout(this.retryTimer);
-    if (this.pingTimer) clearInterval(this.pingTimer);
     if (this.presenceTimer) clearTimeout(this.presenceTimer);
-    const ws = this.ws;
-    this.ws = null;
-    ws?.close();
+    this.closeSocket();
     this.listeners.clear();
   }
 
@@ -274,7 +292,7 @@ export class RoomStore {
   }
 
   get connected() {
-    return this.status === "open";
+    return this.status === "open" && this.ws?.readyState === WebSocket.OPEN && navigator.onLine;
   }
 
   // ---------------- 消息处理 ----------------

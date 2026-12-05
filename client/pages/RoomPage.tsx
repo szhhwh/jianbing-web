@@ -165,14 +165,17 @@ function RoomView(props: { roomId: string; user: Me }) {
     });
     store.connect();
     const wake = () => document.visibilityState === "visible" && store.wake();
+    const pause = () => store.pause();
     document.addEventListener("visibilitychange", wake);
     window.addEventListener("online", wake);
+    window.addEventListener("offline", pause);
     window.addEventListener("focus", wake);
     return () => {
       unsub();
       unsubLine();
       document.removeEventListener("visibilitychange", wake);
       window.removeEventListener("online", wake);
+      window.removeEventListener("offline", pause);
       window.removeEventListener("focus", wake);
       board.destroy();
       store.dispose();
@@ -368,11 +371,12 @@ function RoomView(props: { roomId: string; user: Me }) {
   const room = store.room;
   const onlineCount = store.online.size;
   const status = store.status;
+  const connecting = status === "connecting" || status === "reconnecting";
   const selLine = store.selected ? store.lines.get(store.selected.lineId) : undefined;
   const selCh = store.selected ? store.grid.get(`${store.selected.x},${store.selected.y}`)?.ch : undefined;
 
-  return (
-    <div class="room">
+  const roomView = (
+    <div class="room" inert={connecting}>
       <canvas ref={canvasRef} class="board-canvas" />
 
       <div class="topbar" ref={topRef}>
@@ -423,13 +427,6 @@ function RoomView(props: { roomId: string; user: Me }) {
           ⋯
         </button>
       </div>
-
-      {status !== "open" && status !== "ended" && (
-        <div class="conn-banner">
-          <span class="spinner" />
-          {store.synced ? "网络断开，正在重连…" : "连接中…"}
-        </div>
-      )}
 
       {store.synced && store.lines.size === 0 && !p && (
         <div class="empty-hint">
@@ -645,5 +642,23 @@ function RoomView(props: { roomId: string; user: Me }) {
 
       {settings && room && <RoomSettingsSheet store={store} onClose={() => setSettings(false)} />}
     </div>
+  );
+
+  return (
+    <>
+      {roomView}
+      {connecting && (
+        <div class="connection-screen">
+          <div>
+            <p role="status">
+              <span class="spinner" /> {store.synced ? "房间连接已断开，正在重连…" : "正在连接房间…"}
+            </p>
+            <button class="btn" onClick={() => navigate("/")}>
+              返回首页
+            </button>
+          </div>
+        </div>
+      )}
+    </>
   );
 }
