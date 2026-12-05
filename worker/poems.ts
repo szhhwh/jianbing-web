@@ -52,11 +52,12 @@ export async function suggestPoems(db: D1Database, q: string[], must: string | n
         .bind(`"${q.map(token).join(" ")}"${mustTok}`),
     );
   }
-  // 2. 包含全部字
+  // 2. 包含全部字。空输入接字只按 ID 排序，语料已按句去重。
+  const allLimit = q.length === 0 ? MAX_RESULTS : 150;
   stmts.push(
     db
-      .prepare(`WITH m AS (SELECT rowid AS id FROM poem_fts WHERE poem_fts MATCH ?1 ORDER BY rowid LIMIT 150) ${SELECT}`)
-      .bind(distinct.map(token).join(" ")),
+      .prepare(`WITH m AS (SELECT rowid AS id FROM poem_fts WHERE poem_fts MATCH ?1 ORDER BY rowid LIMIT ?2) ${SELECT}`)
+      .bind(distinct.map(token).join(" "), allLimit),
   );
   // 3. 包含部分字（容错：记错一两个字时也能找到），按 bm25 相关度
   const qDistinct = [...new Set(q)];
