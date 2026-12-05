@@ -3,6 +3,7 @@
   "name": "jianbing",
   "main": "worker/index.ts",
   "compatibility_date": "2026-11-01",
+  "secrets": { "required": ["TURNSTILE_SITE_KEY", "TURNSTILE_SECRET_KEY"] },
   "assets": {
     "not_found_handling": "single-page-application",
     "run_worker_first": ["/api/*"]

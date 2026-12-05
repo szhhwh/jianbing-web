@@ -147,6 +147,42 @@ function validatePassword(pw: string): string | null {
   return null;
 }
 
+const turnstileUnavailable = (c: Ctx) => c.json({ error: "验证码暂时不可用，请稍后重试" }, 503);
+
+app.get("/api/auth/turnstile", (c) => {
+  c.header("Cache-Control", "no-store");
+  const { TURNSTILE_SITE_KEY: siteKey, TURNSTILE_SECRET_KEY: secret } = c.env;
+  if (!siteKey || !secret) return turnstileUnavailable(c);
+  return c.json({ siteKey });
+});
+
+async function verifyTurnstile(c: Ctx, token: string) {
+  if (!token || token.length > 2048) return c.json({ error: "请先完成人机验证" }, 400);
+  const { TURNSTILE_SITE_KEY: siteKey, TURNSTILE_SECRET_KEY: secret } = c.env;
+  if (!siteKey || !secret) return turnstileUnavailable(c);
+
+  const body = new URLSearchParams({ secret, response: token });
+  const ip = c.req.header("CF-Connecting-IP");
+  if (ip) body.set("remoteip", ip);
+  try {
+    const response = await fetch("https://challenges.cloudflare.com/turnstile/v0/siteverify", {
+      method: "POST",
+      body,
+      signal: AbortSignal.timeout(5000),
+    });
+    if (!response.ok) return turnstileUnavailable(c);
+    const result = await response.json<{ success: boolean; "error-codes"?: string[] }>();
+    if (result.success === true) return;
+    const errors = result["error-codes"] ?? [];
+    if (errors.some((code) => ["internal-error", "missing-input-secret", "invalid-input-secret"].includes(code))) {
+      return turnstileUnavailable(c);
+    }
+    return c.json({ error: "人机验证失败或已过期，请重试" }, 403);
+  } catch {
+    return turnstileUnavailable(c);
+  }
+}
+
 app.post("/api/auth/register", async (c) => {
   const body = await readJson(c);
   const username = str(body.username).normalize("NFC").trim();
@@ -156,6 +192,8 @@ app.post("/api/auth/register", async (c) => {
   if (pwErr) return c.json({ error: pwErr }, 400);
   if (!(await rateLimit(c, `reg:${clientIp(c)}`, 10, 3600_000)))
     return c.json({ error: "注册太频繁，请稍后再试" }, 429);
+  const challengeError = await verifyTurnstile(c, str(body.turnstileToken));
+  if (challengeError) return challengeError;
 
   const key = username.toLowerCase();
   const exists = await c.env.DB.prepare(`SELECT 1 FROM users WHERE username_key = ?`).bind(key).first();
@@ -188,6 +226,8 @@ app.post("/api/auth/login", async (c) => {
   const key = username.toLowerCase();
   if (!(await rateLimit(c, `login:${clientIp(c)}:${key}`, 10, 600_000)))
     return c.json({ error: "尝试次数过多，请 10 分钟后再试" }, 429);
+  const challengeError = await verifyTurnstile(c, str(body.turnstileToken));
+  if (challengeError) return challengeError;
   const user = await c.env.DB.prepare(`SELECT id, username, pw_hash, pw_salt FROM users WHERE username_key = ?`)
     .bind(key)
     .first<{ id: string; username: string; pw_hash: string; pw_salt: string }>();

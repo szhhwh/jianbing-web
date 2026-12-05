@@ -5,6 +5,7 @@ import { FIRST_ROOM_BOARD, type ServerMsg } from "../shared/protocol";
 import worker from "../worker/index";
 
 const BASE = "https://jianbing.test";
+const turnstileToken = "turnstile-valid";
 
 async function api(path: string, opts: { method?: string; body?: unknown; cookie?: string } = {}) {
   const res = await exports.default.fetch(`${BASE}${path}`, {
@@ -25,7 +26,7 @@ async function api(path: string, opts: { method?: string; body?: unknown; cookie
 let n = 0;
 async function newUser() {
   const username = `user${++n}_${Math.random().toString(36).slice(2, 6)}`;
-  const r = await api("/api/auth/register", { body: { username, password: "password123" } });
+  const r = await api("/api/auth/register", { body: { username, password: "password123", turnstileToken } });
   expect(r.status).toBe(200);
   return { cookie: r.cookie!, id: r.data.user.id as string, username, recoveryCode: r.data.recoveryCode as string };
 }
@@ -85,11 +86,40 @@ async function failD1Write(operation: "INSERT ON users" | "INSERT ON sessions" |
 }
 
 describe("账号", () => {
+  it("仅公开 Turnstile 站点密钥", async () => {
+    const response = await exports.default.fetch(`${BASE}/api/auth/turnstile`);
+    expect(response.status).toBe(200);
+    expect(await response.json()).toEqual({ siteKey: "test-site-key" });
+  });
+
+  it.each([
+    [undefined, 400],
+    ["turnstile-expired", 403],
+    ["turnstile-unavailable", 503],
+  ] as const)("验证码为 %s 时禁止注册和登录", async (token, status) => {
+    const password = "password123";
+    const username = `captcha${++n}`;
+    const registration = await api("/api/auth/register", { body: { username, password, turnstileToken: token } });
+    expect(registration.status).toBe(status);
+    expect(registration.cookie).toBeUndefined();
+    expect(await env.DB.prepare(`SELECT id FROM users WHERE username = ?`).bind(username).first()).toBeNull();
+
+    const user = await newUser();
+    const login = await api("/api/auth/login", {
+      body: { username: user.username, password, turnstileToken: token },
+    });
+    expect(login.status).toBe(status);
+    expect(login.cookie).toBeUndefined();
+    const sessions = await env.DB.prepare(`SELECT COUNT(*) AS count FROM sessions WHERE user_id = ?`)
+      .bind(user.id).first<number>("count");
+    expect(sessions).toBe(1);
+  });
+
   it("注册、登录、恢复码重置密码", async () => {
     const u = await newUser();
     expect((await api("/api/me", { cookie: u.cookie })).data.user.username).toBe(u.username);
-    expect((await api("/api/auth/login", { body: { username: u.username, password: "wrong-pass" } })).status).toBe(401);
-    const ok = await api("/api/auth/login", { body: { username: u.username.toUpperCase(), password: "password123" } });
+    expect((await api("/api/auth/login", { body: { username: u.username, password: "wrong-pass", turnstileToken } })).status).toBe(401);
+    const ok = await api("/api/auth/login", { body: { username: u.username.toUpperCase(), password: "password123", turnstileToken } });
     expect(ok.status).toBe(200);
     const rec = await api("/api/auth/recover", {
       body: { username: u.username, recoveryCode: u.recoveryCode.toLowerCase(), newPassword: "newpassword1" },
@@ -98,12 +128,12 @@ describe("账号", () => {
     expect(rec.data.recoveryCode).not.toBe(u.recoveryCode);
     // 旧会话被清除
     expect((await api("/api/me", { cookie: u.cookie })).data.user).toBeNull();
-    expect((await api("/api/auth/login", { body: { username: u.username, password: "newpassword1" } })).status).toBe(200);
+    expect((await api("/api/auth/login", { body: { username: u.username, password: "newpassword1", turnstileToken } })).status).toBe(200);
   });
 
   it("重复用户名被拒", async () => {
     const u = await newUser();
-    const r = await api("/api/auth/register", { body: { username: u.username, password: "password123" } });
+    const r = await api("/api/auth/register", { body: { username: u.username, password: "password123", turnstileToken } });
     expect(r.status).toBe(409);
   });
 
@@ -119,7 +149,7 @@ describe("账号", () => {
 describe("D1 配额耗尽", () => {
   it.each(["INSERT ON users", "INSERT ON sessions"] as const)("注册写入失败（%s）后可以用同一用户名重试", async (operation) => {
     const username = `retry${++n}`;
-    const body = { username, password: "password123" };
+    const body = { username, password: "password123", turnstileToken };
     const restore = await failD1Write(operation);
     try {
       const response = await api("/api/auth/register", { body });
@@ -145,7 +175,7 @@ describe("D1 配额耗尽", () => {
     } finally {
       await restore();
     }
-    expect((await api("/api/auth/login", { body: { username: u.username, password: "password123" } })).status).toBe(200);
+    expect((await api("/api/auth/login", { body: { username: u.username, password: "password123", turnstileToken } })).status).toBe(200);
     expect((await api("/api/auth/recover", { body: recover })).status).toBe(200);
   });
 

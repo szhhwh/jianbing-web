@@ -28,7 +28,16 @@ npm test                                            # 规则单测 + Worker/DO �
 npm run typecheck
 ```
 
+本地注册和登录可使用 Cloudflare 的 [Turnstile 测试密钥](https://developers.cloudflare.com/turnstile/troubleshooting/testing/)。将以下配置加入现有的 `.dev.vars`。
+
+```dotenv
+TURNSTILE_SITE_KEY=1x00000000000000000000AA
+TURNSTILE_SECRET_KEY=1x0000000000000000000000000000000AA
+```
+
 ## 部署
+
+在 Cloudflare 创建一个允许 `jianbing.lionhao.top` 的 [Turnstile 小组件](https://developers.cloudflare.com/turnstile/get-started/widget-management/dashboard/)，地区选 Rest of World，模式选 Managed。在 `jianbing` Worker 的 Secrets 中配置 `TURNSTILE_SITE_KEY` 和 `TURNSTILE_SECRET_KEY`。如需在预览环境注册或登录，将对应的预览主机名也加入小组件的允许列表。
 
 `.env` 中需要 `CF_ACCOUNT_ID` 与 `CF_SECRET_ID`（Cloudflare API 令牌）：
 

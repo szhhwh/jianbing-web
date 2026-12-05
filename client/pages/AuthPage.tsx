@@ -3,6 +3,7 @@ import type { Me } from "../../shared/protocol";
 import { api, errMsg } from "../api";
 import { navigate, safeNext } from "../router";
 import { toast } from "../ui/Toast";
+import { useTurnstile } from "../ui/useTurnstile";
 
 type Mode = "login" | "register" | "recover";
 
@@ -16,6 +17,8 @@ export function AuthPage(props: { mode: Mode; onAuthed: (u: Me) => void }) {
   const [busy, setBusy] = useState(false);
   const [recovery, setRecovery] = useState<{ code: string; user: Me } | null>(null);
   const [saved, setSaved] = useState(false);
+  const requiresTurnstile = mode !== "recover";
+  const turnstile = useTurnstile(requiresTurnstile && !recovery);
 
   const next = new URLSearchParams(location.search).get("next");
   const go = (m: Mode) => navigate(`/${m}${next ? `?next=${encodeURIComponent(next)}` : ""}`);
@@ -27,6 +30,7 @@ export function AuthPage(props: { mode: Mode; onAuthed: (u: Me) => void }) {
 
   async function submit(e: Event) {
     e.preventDefault();
+    if (busy || (requiresTurnstile && !turnstile.token)) return;
     setError("");
     if ((mode === "register" || mode === "recover") && password !== password2) {
       setError("两次输入的密码不一致");
@@ -35,10 +39,14 @@ export function AuthPage(props: { mode: Mode; onAuthed: (u: Me) => void }) {
     setBusy(true);
     try {
       if (mode === "login") {
-        const r = await api<{ user: Me }>("/api/auth/login", { body: { username, password } });
+        const r = await api<{ user: Me }>("/api/auth/login", {
+          body: { username, password, turnstileToken: turnstile.token },
+        });
         finish(r.user);
       } else if (mode === "register") {
-        const r = await api<{ user: Me; recoveryCode: string }>("/api/auth/register", { body: { username, password } });
+        const r = await api<{ user: Me; recoveryCode: string }>("/api/auth/register", {
+          body: { username, password, turnstileToken: turnstile.token },
+        });
         setRecovery({ code: r.recoveryCode, user: r.user });
       } else {
         const r = await api<{ user: Me; recoveryCode: string }>("/api/auth/recover", {
@@ -48,6 +56,7 @@ export function AuthPage(props: { mode: Mode; onAuthed: (u: Me) => void }) {
       }
     } catch (err) {
       setError(errMsg(err));
+      if (requiresTurnstile) turnstile.reset();
     } finally {
       setBusy(false);
     }
@@ -148,8 +157,20 @@ export function AuthPage(props: { mode: Mode; onAuthed: (u: Me) => void }) {
             />
           </div>
         )}
-        {error && <div class="error">{error}</div>}
-        <button class="btn primary block" disabled={busy}>
+        {requiresTurnstile && (
+          <div class="field">
+            <div ref={turnstile.container} />
+            {turnstile.loading && <div class="hint" role="status">正在加载验证码…</div>}
+            {turnstile.error && (
+              <>
+                <div class="error" role="alert">{turnstile.error}</div>
+                <button type="button" class="btn" onClick={turnstile.retry}>重试验证码</button>
+              </>
+            )}
+          </div>
+        )}
+        {error && <div class="error" role="alert">{error}</div>}
+        <button class="btn primary block" disabled={busy || (requiresTurnstile && !turnstile.token)}>
           {busy ? "请稍候…" : title}
         </button>
         <div class="auth-links">

@@ -33,7 +33,11 @@ beforeAll(async () => {
   const res = await exports.default.fetch(`${BASE}/api/auth/register`, {
     method: "POST",
     headers: { "Content-Type": "application/json", Origin: BASE, "CF-Connecting-IP": "10.9.9.9" },
-    body: JSON.stringify({ username: `poet_${Math.random().toString(36).slice(2, 6)}`, password: "password123" }),
+    body: JSON.stringify({
+      username: `poet_${Math.random().toString(36).slice(2, 6)}`,
+      password: "password123",
+      turnstileToken: "turnstile-valid",
+    }),
   });
   cookie = res.headers.get("Set-Cookie")!.match(/jb_session=[^;]*/)![0];
 });
