@@ -27,6 +27,7 @@ import {
   type Role,
   type RoomSettings,
   type RoomBoards,
+  type RoomSummary,
   type ServerMsg,
 } from "../shared/protocol";
 import { randomId } from "./util";
@@ -95,6 +96,7 @@ export class RoomDO extends DurableObject<Env> {
   private members = new Map<string, Member>();
   private seq = 0;
   private activeBoardId: string = FIRST_ROOM_BOARD.id;
+  private boardLinesLoaded = false;
   private deletedAt: number | null = null;
   private purgeAt: number | null = null;
   private purgedRoomId: string | null = null;
@@ -179,17 +181,25 @@ export class RoomDO extends DurableObject<Env> {
         joinedAt: r.joined_at,
       });
     }
-    this.loadBoard(this.getMeta<string>("active_board_id") ?? FIRST_ROOM_BOARD.id);
+    this.selectBoard(this.getMeta<string>("active_board_id") ?? FIRST_ROOM_BOARD.id);
     this.seq = this.sql.exec<{ seq: number }>(`SELECT seq FROM sqlite_sequence WHERE name = 'ops'`).toArray()[0]?.seq ?? 0;
   }
 
-  private loadBoard(boardId: string) {
+  private selectBoard(boardId: string) {
     this.activeBoardId = boardId;
+    this.boardLinesLoaded = false;
     this.lines.clear();
-    for (const r of this.sql.exec<LineRow>(`SELECT * FROM lines WHERE board_id = ? AND deleted = 0`, boardId)) {
+    this.grid.clear();
+  }
+
+  private loadBoardLines() {
+    // 房间列表唤醒对象时只读元数据，联机落子或发送棋盘快照时再加载诗句。
+    if (this.boardLinesLoaded) return;
+    for (const r of this.sql.exec<LineRow>(`SELECT * FROM lines WHERE board_id = ? AND deleted = 0`, this.activeBoardId)) {
       this.lines.set(r.id, rowToLine(r));
     }
     this.grid = buildGrid(this.lines.values());
+    this.boardLinesLoaded = true;
   }
 
   private saveLine(line: Line) {
@@ -241,6 +251,25 @@ export class RoomDO extends DurableObject<Env> {
     if (!this.room) return { ok: false, error: "房间不存在", status: 404 };
     if (this.deletedAt) return { ok: false, error: "房间已被删除", status: 410 };
     return null;
+  }
+
+  async listState(userId: string): Promise<Omit<RoomSummary, "lineCount" | "lastActiveAt"> | null> {
+    const room = this.room;
+    const member = this.members.get(userId);
+    if (!room || !member) return null;
+    const { deletedAt, purgeAt } = this;
+    if (deletedAt !== null && (member.role !== "owner" || purgeAt === null || purgeAt <= Date.now())) return null;
+    return {
+      id: room.id,
+      name: room.name,
+      ownerId: room.ownerId,
+      ownerName: this.members.get(room.ownerId)!.username,
+      role: member.role,
+      memberCount: this.members.size,
+      createdAt: room.createdAt,
+      deletedAt,
+      purgeAt,
+    };
   }
 
   async preview(code: string): Promise<RoomResult<{ name: string; ownerName: string; memberCount: number }>> {
@@ -339,7 +368,7 @@ export class RoomDO extends DurableObject<Env> {
     });
     if (activeId === null) return { ok: false, error: "棋盘不存在", status: 404 };
     if (activeId !== this.activeBoardId) {
-      this.loadBoard(activeId);
+      this.selectBoard(activeId);
       this.lastPresence.clear();
     }
     this.broadcast({ t: "boards", boardState: this.boardState() });
@@ -355,7 +384,7 @@ export class RoomDO extends DurableObject<Env> {
       return { ok: false, error: "棋盘不存在", status: 404 };
     }
     this.setMeta("active_board_id", boardId);
-    this.loadBoard(boardId);
+    this.selectBoard(boardId);
     this.lastPresence.clear();
     this.broadcast({ t: "boards", boardState: this.boardState() });
     await this.markDirty();
@@ -411,42 +440,56 @@ export class RoomDO extends DurableObject<Env> {
     return { ok: true, indexPending: !(await this.syncChangedIndex()) };
   }
 
-  async softDelete(userId: string, confirmName: string): Promise<RoomResult<{ purgeAt: number } & IndexStatus>> {
+  async softDelete(userId: string, confirmName: string): Promise<RoomResult<{ purgeAt: number }>> {
     if (!this.room) return { ok: false, error: "房间不存在", status: 404 };
     if (this.room.ownerId !== userId) return { ok: false, error: "只有房主可以删除房间", status: 403 };
     if (confirmName !== this.room.name) return { ok: false, error: "房间名不匹配", status: 400 };
-    if (this.purgeAt) {
-      this.markIndexDirty();
-      return { ok: true, purgeAt: this.purgeAt, indexPending: !(await this.syncChangedIndex()) };
-    }
+    if (this.purgeAt !== null) return { ok: true, purgeAt: this.purgeAt };
     const deletedAt = Date.now();
     const purgeAt = deletedAt + LIMITS.purgeDays * DAY;
-    this.ctx.storage.transactionSync(() => {
-      this.setMeta("deleted_at", deletedAt);
-      this.setMeta("purge_at", purgeAt);
-      this.markIndexDirty();
-    });
-    this.deletedAt = deletedAt;
-    this.purgeAt = purgeAt;
-    for (const ws of this.ctx.getWebSockets()) {
-      this.send(ws, { t: "closed", reason: "deleted" });
-      ws.close(4410, "deleted");
-    }
-    await this.scheduleAlarm(purgeAt);
-    return { ok: true, purgeAt, indexPending: !(await this.syncChangedIndex()) };
+    await this.setDeletion({ deletedAt, purgeAt });
+    return { ok: true, purgeAt };
   }
 
-  async restoreRoom(userId: string): Promise<RoomResult<IndexStatus>> {
+  async restoreRoom(userId: string): Promise<RoomResult> {
     if (!this.room) return { ok: false, error: "房间不存在", status: 404 };
     if (this.room.ownerId !== userId) return { ok: false, error: "只有房主可以恢复房间", status: 403 };
     if (this.purgeAt && this.purgeAt <= Date.now()) return { ok: false, error: "房间已超过恢复期限", status: 404 };
-    this.ctx.storage.transactionSync(() => {
-      this.sql.exec(`DELETE FROM meta WHERE key IN ('deleted_at', 'purge_at')`);
-      this.markIndexDirty();
+    if (this.deletedAt !== null) await this.setDeletion(null);
+    return { ok: true };
+  }
+
+  private async setDeletion(deletion: { deletedAt: number; purgeAt: number } | null) {
+    // 同一次提交保存删除状态和同步闹钟，列表和进房都读取提交后的状态。
+    const failure = await this.ctx.blockConcurrencyWhile(async () => {
+      try {
+        await this.ctx.storage.transaction(async (storage) => {
+          const syncAt = Date.now() + SYNC_DELAY_MS;
+          const current = await storage.getAlarm();
+          if (current === null || current > syncAt) await storage.setAlarm(syncAt);
+          if (deletion) {
+            this.setMeta("deleted_at", deletion.deletedAt);
+            this.setMeta("purge_at", deletion.purgeAt);
+          } else {
+            this.sql.exec(`DELETE FROM meta WHERE key IN ('deleted_at', 'purge_at')`);
+          }
+          this.markIndexDirty();
+        });
+      } catch (error) {
+        // 事务已回滚，在并发门之外返回错误，避免重置仍在使用的房间。
+        return { error };
+      }
+      this.deletedAt = deletion?.deletedAt ?? null;
+      this.purgeAt = deletion?.purgeAt ?? null;
+      if (deletion) {
+        for (const ws of this.ctx.getWebSockets()) {
+          this.send(ws, { t: "closed", reason: "deleted" });
+          ws.close(4410, "deleted");
+        }
+      }
+      return null;
     });
-    this.deletedAt = null;
-    this.purgeAt = null;
-    return { ok: true, indexPending: !(await this.syncChangedIndex()) };
+    if (failure) throw failure.error;
   }
 
   /** 定时任务兜底：到期未清除的房间立即清除。 */
@@ -462,8 +505,7 @@ export class RoomDO extends DurableObject<Env> {
       for (const ws of this.ctx.getWebSockets()) ws.close(4410, "deleted");
       this.purgedRoomId = id;
       this.room = null;
-      this.lines.clear();
-      this.grid.clear();
+      this.selectBoard(FIRST_ROOM_BOARD.id);
       this.members.clear();
       this.seq = 0;
       this.deletedAt = this.purgeAt = null;
@@ -723,6 +765,7 @@ export class RoomDO extends DurableObject<Env> {
 
   private handleHello(ws: WebSocket, me: Member, lastSeq: number | null) {
     const incremental = lastSeq !== null && lastSeq <= this.seq && this.seq - lastSeq <= SNAPSHOT_GAP;
+    if (!incremental) this.loadBoardLines();
     this.send(ws, {
       t: "welcome",
       full: !incremental,
@@ -780,6 +823,7 @@ export class RoomDO extends DurableObject<Env> {
       return;
     }
 
+    this.loadBoardLines();
     let line: Line;
     try {
       if (this.room!.locked && member.role !== "owner") throw new Rejection("LOCKED");

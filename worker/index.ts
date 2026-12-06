@@ -31,7 +31,6 @@ app.onError((err, c) => {
   console.error(err);
   const limit = d1Limit(err);
   if (limit) {
-    c.header("Cache-Control", "no-store");
     if (limit === "daily") {
       const now = Date.now();
       c.header("Retry-After", String(Math.ceil((nextD1Day(now) - now) / 1000)));
@@ -44,6 +43,7 @@ app.onError((err, c) => {
 
 /** 防跨站：所有非 GET 请求与 WebSocket 都要求同源 Origin。 */
 app.use("/api/*", async (c, next) => {
+  c.header("Cache-Control", "no-store");
   const isWs = c.req.header("Upgrade") === "websocket";
   if (c.req.method !== "GET" || isWs) {
     const origin = c.req.header("Origin");
@@ -150,7 +150,6 @@ function validatePassword(pw: string): string | null {
 const turnstileUnavailable = (c: Ctx) => c.json({ error: "验证码暂时不可用，请稍后重试" }, 503);
 
 app.get("/api/auth/turnstile", (c) => {
-  c.header("Cache-Control", "no-store");
   const { TURNSTILE_SITE_KEY: siteKey, TURNSTILE_SECRET_KEY: secret } = c.env;
   if (!siteKey || !secret) return turnstileUnavailable(c);
   return c.json({ siteKey });
@@ -337,34 +336,14 @@ function indexNotice(indexPending?: boolean) {
   return indexPending ? { warning: "操作已生效，房间列表暂时未同步" } : {};
 }
 
-type RoomRow = {
+type RoomCandidate = {
   id: string;
-  name: string;
-  owner_id: string;
-  owner_name: string;
-  role: string | null;
   line_count: number;
-  member_count: number;
-  created_at: number;
   last_active_at: number;
-  deleted_at: number | null;
-  purge_at: number | null;
 };
 
-function toSummary(r: RoomRow, meId: string): RoomSummary {
-  return {
-    id: r.id,
-    name: r.name,
-    ownerId: r.owner_id,
-    ownerName: r.owner_name,
-    role: r.owner_id === meId ? "owner" : "member",
-    lineCount: r.line_count,
-    memberCount: r.member_count,
-    createdAt: r.created_at,
-    lastActiveAt: r.last_active_at,
-    deletedAt: r.deleted_at,
-    purgeAt: r.purge_at,
-  };
+function readRoomListStates(env: Env, userId: string, candidates: { id: string }[]) {
+  return Promise.all(candidates.map(({ id }) => roomStub(env, id).listState(userId)));
 }
 
 function validName(name: string, max: number): string | null {
@@ -376,26 +355,31 @@ function validName(name: string, max: number): string | null {
 
 app.get("/api/rooms", requireUser, async (c) => {
   const me = c.get("user");
-  const now = Date.now();
-  const base = `SELECT r.*, u.username AS owner_name FROM rooms r JOIN users u ON u.id = r.owner_id`;
-  const [owned, joined, deleted] = await c.env.DB.batch<RoomRow>([
-    c.env.DB.prepare(`${base} WHERE r.owner_id = ? AND r.deleted_at IS NULL ORDER BY r.last_active_at DESC`).bind(
-      me.id,
-    ),
+  const [owned, joined] = await c.env.DB.batch<RoomCandidate>([
     c.env.DB.prepare(
-      `SELECT r.*, u.username AS owner_name FROM room_members m
-       JOIN rooms r ON r.id = m.room_id JOIN users u ON u.id = r.owner_id
-       WHERE m.user_id = ? AND r.owner_id != ? AND r.deleted_at IS NULL ORDER BY m.last_visit_at DESC`,
+      `SELECT id, line_count, last_active_at FROM rooms WHERE owner_id = ? ORDER BY last_active_at DESC`,
+    ).bind(me.id),
+    c.env.DB.prepare(
+      `SELECT r.id, r.line_count, r.last_active_at FROM room_members m JOIN rooms r ON r.id = m.room_id
+       WHERE m.user_id = ? AND r.owner_id != ? ORDER BY m.last_visit_at DESC`,
     ).bind(me.id, me.id),
-    c.env.DB.prepare(
-      `${base} WHERE r.owner_id = ? AND r.deleted_at IS NOT NULL AND r.purge_at > ? ORDER BY r.deleted_at DESC`,
-    ).bind(me.id, now),
   ]);
-  return c.json({
-    owned: owned.results.map((r) => toSummary(r, me.id)),
-    joined: joined.results.map((r) => toSummary(r, me.id)),
-    deleted: deleted.results.map((r) => toSummary(r, me.id)),
-  });
+  const candidates = [...owned.results, ...joined.results];
+  const lists: Record<"owned" | "joined" | "deleted", RoomSummary[]> = { owned: [], joined: [], deleted: [] };
+  try {
+    const states = await readRoomListStates(c.env, me.id, candidates);
+    for (const [index, state] of states.entries()) {
+      if (!state) continue;
+      const { line_count, last_active_at } = candidates[index];
+      const group = state.deletedAt !== null ? "deleted" : state.role === "owner" ? "owned" : "joined";
+      lists[group].push({ ...state, lineCount: line_count, lastActiveAt: last_active_at });
+    }
+  } catch (error) {
+    console.error("room list state unavailable", error);
+    return c.json({ error: "房间列表暂时无法刷新，请重试" }, 503);
+  }
+  lists.deleted.sort((a, b) => b.deletedAt! - a.deletedAt!);
+  return c.json(lists);
 });
 
 app.post("/api/rooms", requireUser, async (c) => {
@@ -403,10 +387,15 @@ app.post("/api/rooms", requireUser, async (c) => {
   const body = await readJson(c);
   const name = validName(str(body.name), LIMITS.roomNameMax);
   if (!name) return c.json({ error: `房间名为 1–${LIMITS.roomNameMax} 个字` }, 400);
-  const count = await c.env.DB.prepare(`SELECT COUNT(*) AS n FROM rooms WHERE owner_id = ? AND deleted_at IS NULL`)
+  const candidates = await c.env.DB.prepare(`SELECT id FROM rooms WHERE owner_id = ?`)
     .bind(me.id)
-    .first<{ n: number }>();
-  if ((count?.n ?? 0) >= LIMITS.maxOwnedRooms) return c.json({ error: "你创建的房间数量已达上限" }, 409);
+    .all<{ id: string }>();
+  if (candidates.results.length >= LIMITS.maxOwnedRooms) {
+    const owned = await readRoomListStates(c.env, me.id, candidates.results);
+    if (owned.filter((room) => room?.deletedAt === null).length >= LIMITS.maxOwnedRooms) {
+      return c.json({ error: "你创建的房间数量已达上限" }, 409);
+    }
+  }
 
   const now = Date.now();
   const room: RoomSettings = {
@@ -557,7 +546,7 @@ app.delete("/api/rooms/:id", requireUser, async (c) => {
   const body = await readJson(c);
   const r = await roomStub(c.env, id).softDelete(c.get("user").id, str(body.confirmName).trim());
   if (!r.ok) return c.json({ error: r.error }, r.status as 403);
-  return c.json({ ok: true, purgeAt: r.purgeAt, ...indexNotice(r.indexPending) });
+  return c.json({ ok: true, purgeAt: r.purgeAt });
 });
 
 app.post("/api/rooms/:id/restore", requireUser, async (c) => {
@@ -565,7 +554,7 @@ app.post("/api/rooms/:id/restore", requireUser, async (c) => {
   if (!ROOM_ID_RE.test(id)) return c.json({ error: "房间不存在" }, 404);
   const r = await roomStub(c.env, id).restoreRoom(c.get("user").id);
   if (!r.ok) return c.json({ error: r.error }, r.status as 403);
-  return c.json({ ok: true, ...indexNotice(r.indexPending) });
+  return c.json({ ok: true });
 });
 
 // ---------------- 诗句提示 ----------------

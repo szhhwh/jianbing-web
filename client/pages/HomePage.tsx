@@ -130,7 +130,10 @@ function RoomsPanel(props: { active: boolean; connection: ConnectionStatus; conn
       const result = await api<Lists>("/api/rooms", { signal: controller.signal });
       if (!controller.signal.aborted) setLists(result);
     } catch (error) {
-      if (!controller.signal.aborted) setError(errMsg(error));
+      if (!controller.signal.aborted) {
+        setLists(null);
+        setError(errMsg(error));
+      }
     }
   }
 
@@ -152,9 +155,10 @@ function RoomsPanel(props: { active: boolean; connection: ConnectionStatus; conn
 
   async function restore(room: RoomSummary) {
     try {
-      const { warning } = await api<{ warning?: string }>(`/api/rooms/${room.id}/restore`, { body: {} });
-      toast(warning ?? `已恢复「${room.name}」`, warning ? "error" : "info");
-      load();
+      await api(`/api/rooms/${room.id}/restore`, { body: {} });
+      toast(`已恢复「${room.name}」`);
+      setLists(null);
+      void load();
     } catch (e) {
       toast(errMsg(e), "error");
     }

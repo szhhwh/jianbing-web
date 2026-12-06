@@ -86,6 +86,18 @@ async function failD1Write(operation: "INSERT ON users" | "INSERT ON sessions" |
 }
 
 describe("账号", () => {
+  it("账号和房间列表响应禁止缓存", async () => {
+    const user = await newUser();
+    for (const path of ["/api/me", "/api/rooms"]) {
+      const response = await exports.default.fetch(`${BASE}${path}`, { headers: { Cookie: user.cookie } });
+      expect(response.status).toBe(200);
+      expect(response.headers.get("Cache-Control")).toBe("no-store");
+    }
+    const anonymous = await exports.default.fetch(`${BASE}/api/rooms`);
+    expect(anonymous.status).toBe(401);
+    expect(anonymous.headers.get("Cache-Control")).toBe("no-store");
+  });
+
   it("仅公开 Turnstile 站点密钥", async () => {
     const response = await exports.default.fetch(`${BASE}/api/auth/turnstile`);
     expect(response.status).toBe(200);
@@ -227,41 +239,74 @@ describe("D1 配额耗尽", () => {
     expect((await api(path, { cookie: owner.cookie })).status).toBe(200);
   });
 
-  it("房间操作已生效时提示索引延迟，闹钟在配额恢复后补齐", async () => {
+  it("D1 写入受限时删除和恢复仍立即生效，闹钟补齐索引", async () => {
     const { owner, roomId, invite } = await setupRoom();
     const guest = await newUser();
     const other = await newUser();
     const path = `/api/rooms/${roomId}`;
     const stub = env.ROOM.get(env.ROOM.idFromName(roomId));
+    const indexedRoom = () => env.DB.prepare(`SELECT deleted_at, purge_at FROM rooms WHERE id = ?`).bind(roomId).first();
+    const retryIndex = async () => {
+      await runInDurableObject(stub, (_, state) => {
+        state.storage.sql.exec(`UPDATE meta SET value = '0' WHERE key = 'index_retry_at'`);
+      });
+      await evictDurableObject(stub);
+      expect(await runDurableObjectAlarm(stub)).toBe(true);
+    };
     expect((await api(`${path}/join`, { cookie: other.cookie, body: { code: invite } })).status).toBe(200);
+    const deleting = { cookie: owner.cookie, method: "DELETE", body: { confirmName: "改名后的房间" } };
+    let purgeAt: number;
     const restore = await failD1Write("UPDATE ON rooms");
     try {
       for (const response of [
         await api(`${path}/join`, { cookie: guest.cookie, body: { code: invite } }),
         await api(path, { cookie: owner.cookie, method: "PATCH", body: { name: "改名后的房间" } }),
         await api(`${path}/kick`, { cookie: owner.cookie, body: { userId: other.id } }),
-        await api(path, { cookie: owner.cookie, method: "DELETE", body: { confirmName: "改名后的房间" } }),
       ]) {
         expect(response.status).toBe(200);
         expect(response.data.warning).toContain("房间列表暂时未同步");
       }
-      expect((await api(path, { cookie: guest.cookie })).status).toBe(410);
-      expect((await api("/api/rooms", { cookie: owner.cookie })).data.owned[0].name).toBe("测试房");
+      expect((await api("/api/rooms", { cookie: other.cookie })).data.joined).toEqual([]);
+      const [first, second] = await Promise.all([api(path, deleting), api(path, deleting)]);
+      purgeAt = first.data.purgeAt;
+      expect(first).toMatchObject({ status: 200, data: { ok: true, purgeAt: expect.any(Number) } });
+      expect(second.data).toEqual({ ok: true, purgeAt });
+      expect(await indexedRoom()).toEqual({ deleted_at: null, purge_at: null });
+      await evictDurableObject(stub);
+      expect((await api(path, { cookie: owner.cookie })).status).toBe(410);
+      expect((await api("/api/rooms", { cookie: owner.cookie })).data).toMatchObject({
+        owned: [],
+        deleted: [{ id: roomId, name: "改名后的房间", memberCount: 2, purgeAt }],
+      });
+      expect((await api("/api/rooms", { cookie: other.cookie })).data).toEqual({ owned: [], joined: [], deleted: [] });
       expect(await runDurableObjectAlarm(stub)).toBe(true);
       expect(await runInDurableObject(stub, (_, state) => state.storage.getAlarm())).toBeGreaterThan(Date.now());
     } finally {
       await restore();
     }
-    await evictDurableObject(stub);
-    await runInDurableObject(stub, (_, state) => {
-      state.storage.sql.exec(`UPDATE meta SET value = '0' WHERE key = 'index_retry_at'`);
-    });
-    expect(await runDurableObjectAlarm(stub)).toBe(true);
-    const deleted = (await api("/api/rooms", { cookie: owner.cookie })).data.deleted;
-    expect(deleted[0]).toMatchObject({ id: roomId, name: "改名后的房间", memberCount: 2 });
-    expect((await api(`${path}/restore`, { cookie: owner.cookie, body: {} })).data.warning).toBeUndefined();
-    expect((await api("/api/rooms", { cookie: guest.cookie })).data.joined[0].id).toBe(roomId);
-    expect((await api("/api/rooms", { cookie: other.cookie })).data.joined).toEqual([]);
+    await retryIndex();
+    expect(await indexedRoom()).toEqual({ deleted_at: expect.any(Number), purge_at: purgeAt });
+
+    const allowRestoreSync = await failD1Write("UPDATE ON rooms");
+    try {
+      const response = await api(`${path}/restore`, { cookie: owner.cookie, body: {} });
+      expect(response).toMatchObject({ status: 200, data: { ok: true } });
+      expect(await indexedRoom()).toEqual({ deleted_at: expect.any(Number), purge_at: purgeAt });
+      await evictDurableObject(stub);
+      expect((await api(path, { cookie: guest.cookie })).status).toBe(200);
+      expect((await api("/api/rooms", { cookie: owner.cookie })).data).toMatchObject({
+        owned: [{ id: roomId, deletedAt: null, purgeAt: null }],
+        deleted: [],
+      });
+      expect((await api("/api/rooms", { cookie: guest.cookie })).data.joined[0].id).toBe(roomId);
+      expect((await api("/api/rooms", { cookie: other.cookie })).data.joined).toEqual([]);
+      expect(await runDurableObjectAlarm(stub)).toBe(true);
+      expect(await indexedRoom()).toEqual({ deleted_at: expect.any(Number), purge_at: purgeAt });
+    } finally {
+      await allowRestoreSync();
+    }
+    await retryIndex();
+    expect(await indexedRoom()).toEqual({ deleted_at: null, purge_at: null });
   });
 
   it("房间到期时清除内容，D1 清理失败后仍可补删索引", async () => {
@@ -273,6 +318,7 @@ describe("D1 配额耗尽", () => {
       state.storage.sql.exec(`UPDATE meta SET value = ? WHERE key = 'purge_at'`, String(Date.now() - 1000));
     });
     await evictDurableObject(stub);
+    expect((await api("/api/rooms", { cookie: owner.cookie })).data).toEqual({ owned: [], joined: [], deleted: [] });
     const restore = await failD1Write("DELETE ON rooms");
     try {
       expect(await runDurableObjectAlarm(stub)).toBe(true);
@@ -280,6 +326,7 @@ describe("D1 配额耗尽", () => {
       const count = await runInDurableObject(stub, (_, state) => state.storage.sql.exec(`SELECT COUNT(*) AS n FROM boards`).one().n);
       expect(count).toBe(0);
       expect(await env.DB.prepare(`SELECT id FROM rooms WHERE id = ?`).bind(roomId).first()).toBeTruthy();
+      expect((await api("/api/rooms", { cookie: owner.cookie })).data).toEqual({ owned: [], joined: [], deleted: [] });
     } finally {
       await restore();
     }
@@ -655,5 +702,29 @@ describe("房间与联机", () => {
     const again = await connect(roomId, guest.cookie);
     expect((await again.next("welcome")).full).toBe(true);
     again.ws.close();
+  });
+
+  it("RoomDO 写入失败时回滚删除状态和闹钟，可以重新删除", async () => {
+    const { owner, roomId } = await setupRoom();
+    const path = `/api/rooms/${roomId}`;
+    const deleting = { cookie: owner.cookie, method: "DELETE", body: { confirmName: "测试房" } };
+    const stub = env.ROOM.getByName(roomId);
+    await runInDurableObject(stub, (_, state) => {
+      state.storage.sql.exec(`CREATE TRIGGER fail_purge_at BEFORE INSERT ON meta WHEN NEW.key = 'purge_at'
+        BEGIN SELECT RAISE(ABORT, 'test room deletion failure'); END`);
+    });
+
+    expect((await api(path, deleting)).status).toBe(500);
+    expect((await api(path, { cookie: owner.cookie })).status).toBe(200);
+    await evictDurableObject(stub);
+    await runInDurableObject(stub, async (_, state) => {
+      expect(state.storage.sql.exec(`SELECT key FROM meta WHERE key IN ('deleted_at', 'purge_at', 'dirty')`).toArray()).toEqual([]);
+      expect(await state.storage.getAlarm()).toBeNull();
+      state.storage.sql.exec(`DROP TRIGGER fail_purge_at`);
+    });
+    expect((await api(path, { cookie: owner.cookie })).status).toBe(200);
+    expect((await api("/api/rooms", { cookie: owner.cookie })).data.owned[0].id).toBe(roomId);
+    expect((await api(path, deleting)).status).toBe(200);
+    expect((await api("/api/rooms", { cookie: owner.cookie })).data.deleted[0].id).toBe(roomId);
   });
 });
