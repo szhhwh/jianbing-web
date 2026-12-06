@@ -29,13 +29,17 @@ const waitCount = (session, count) => waitFor(
   session,
   `document.querySelector(".room-title .s")?.textContent.replace(/\\s+/g, "").includes("·${count}句")`,
 );
+const closeSheet = async (session) => {
+  await click(session, "关闭");
+  await waitFor(session, "!document.querySelector('.backdrop')");
+};
 const openExport = async (session) => {
   await click(session, "更多");
   await click(session, "导出盘面");
   await waitFor(session, 'document.querySelector(".board-export-settings button:enabled")');
 };
 
-async function download(session, name, mime, targetSize) {
+async function download(session, name, mime, expectedSize) {
   const target = join(output, name);
   await browser(session, "download", ".board-export-settings button", target);
   const raw = await readFile(target);
@@ -51,9 +55,25 @@ async function download(session, name, mime, targetSize) {
     await image.decode();
     return [image.naturalWidth, image.naturalHeight];
   })()`);
-  assert.equal(Math.max(...size), targetSize);
+  assert.deepEqual(size, expectedSize);
   assert.equal(await browser(session, "get", "text", ".board-export-preview-bar span"), `${size[0]} × ${size[1]} px`);
   return raw;
+}
+
+async function firstCellPixels(session, image) {
+  return evaluate(session, `(async () => {
+    const bitmap = new Image();
+    bitmap.src = "data:image/png;base64,${image.toString("base64")}";
+    await bitmap.decode();
+    const canvas = document.createElement("canvas");
+    canvas.width = canvas.height = 52;
+    const ctx = canvas.getContext("2d");
+    ctx.drawImage(bitmap, 84, 153, 52, 52, 0, 0, 52, 52);
+    const pixels = ctx.getImageData(0, 0, 52, 52).data;
+    if (!pixels.some((value, index) => index % 4 === 0 && value === 43
+      && pixels[index + 1] === 38 && pixels[index + 2] === 34)) throw new Error("Expected visible ink");
+    return canvas.toDataURL();
+  })()`);
 }
 
 async function fixtureApi(session, path, body, method = body ? "POST" : "GET", expectedStatus = 200) {
@@ -105,8 +125,7 @@ async function guestExport(session) {
   await click(session, "更多");
   assert.equal(await evaluate(session, `Array.from(document.querySelectorAll(".sheet button"))
     .find(button => button.textContent.trim() === "导出盘面")?.disabled`), true);
-  await click(session, "关闭");
-  await waitFor(session, "!document.querySelector('.backdrop')");
+  await closeSheet(session);
   await click(session, "✎ 写一句诗");
   await browser(session, "fill", ".composer input", "春江潮水连海平");
   await click(session, "生成活字");
@@ -120,12 +139,11 @@ async function guestExport(session) {
   assert.equal(await evaluate(session, `document.documentElement.scrollWidth <= innerWidth
     && !document.querySelector(".board-export-settings textarea")
     && !document.querySelector(".board-export-settings").textContent.match(/署名|寄语/)`), true);
-  const pending = await download(session, "guest-pending.png", "image/png", 1600);
-  await click(session, "关闭");
-  await waitFor(session, "!document.querySelector('.backdrop')");
+  const pending = await download(session, "guest-pending.png", "image/png", [532, 316]);
+  await closeSheet(session);
   await click(session, "取消");
   await openExport(session);
-  assert.deepEqual(await download(session, "guest-confirmed.png", "image/png", 1600), pending);
+  assert.deepEqual(await download(session, "guest-confirmed.png", "image/png", [532, 316]), pending);
   await waitFor(session, "navigator.serviceWorker.controller");
   await browser(session, "set", "offline", "on");
   await browser(session, "reload");
@@ -136,13 +154,12 @@ async function guestExport(session) {
   await browser(session, "uncheck", ".board-export-checks label:nth-child(1) input");
   await browser(session, "uncheck", ".board-export-checks label:nth-child(2) input");
   await browser(session, "check", ".board-export-checks label:nth-child(3) input");
-  await browser(session, "select", "#board-export-resolution", "2400");
+  await browser(session, "select", "#board-export-resolution", "1.5");
   await browser(session, "select", "#board-export-format", "image/jpeg");
-  await download(session, "guest-offline.jpg", "image/jpeg", 2400);
+  await download(session, "guest-offline.jpg", "image/jpeg", [798, 474]);
   await browser(session, "select", "#board-export-format", "image/webp");
-  await download(session, "guest-offline.webp", "image/webp", 2400);
-  await click(session, "关闭");
-  await waitFor(session, "!document.querySelector('.backdrop')");
+  await download(session, "guest-offline.webp", "image/webp", [798, 474]);
+  await closeSheet(session);
   await openExport(session);
   assert.equal(await browser(session, "get", "value", "#board-export-title"), "离线诗会");
 }
@@ -177,22 +194,29 @@ async function onlineExport(owner, member) {
   await openExport(owner);
   await openExport(member);
   assert.equal(await browser(member, "get", "value", "#board-export-title"), "江月小集");
-  const initial = await download(owner, "owner.png", "image/png", 1600);
-  assert.deepEqual(await download(member, "member.png", "image/png", 1600), initial);
-  await place(member, room, [{ text: "大漠孤烟直", o: "h", x: 25, y: 4 }]);
-  assert.deepEqual(await download(owner, "frozen.png", "image/png", 1600), initial);
-  await click(owner, "关闭");
-  await waitFor(owner, "!document.querySelector('.backdrop')");
+  const initial = await download(owner, "owner.png", "image/png", [1988, 628]);
+  assert.deepEqual(await download(member, "member.png", "image/png", [1988, 628]), initial);
+  await place(member, room, [{ text: "大漠孤烟直", o: "h", x: 70, y: 21 }]);
+  assert.deepEqual(await download(owner, "frozen.png", "image/png", [1988, 628]), initial);
+  await closeSheet(owner);
   await waitCount(owner, 5);
   await click(owner, "全览");
   await openExport(owner);
-  const latest = await download(owner, "latest.png", "image/png", 1600);
-  assert.notDeepEqual(latest, initial);
-  await click(member, "关闭");
-  await waitFor(member, "!document.querySelector('.backdrop')");
+  const latest = await download(owner, "latest.png", "image/png", [4952, 1512]);
+  assert.equal(await firstCellPixels(owner, latest), await firstCellPixels(owner, initial));
+  await closeSheet(member);
   await waitCount(member, 5);
   await openExport(member);
-  assert.deepEqual(await download(member, "latest-member.png", "image/png", 1600), latest);
+  assert.deepEqual(await download(member, "latest-member.png", "image/png", [4952, 1512]), latest);
+  await closeSheet(owner);
+  await place(member, room, [{ text: "黄河入海流", o: "h", x: 315, y: 21 }]);
+  await waitCount(owner, 6);
+  await openExport(owner);
+  await browser(owner, "select", "#board-export-format", "image/webp");
+  await waitFor(owner, `document.querySelector(".board-export-settings button").disabled
+    && document.querySelector(".board-export-settings [role=alert]")?.textContent.includes("WebP")`);
+  await browser(owner, "select", "#board-export-format", "image/png");
+  await waitFor(owner, 'document.querySelector(".board-export-settings button:enabled")');
   assert.doesNotMatch(await browser(owner, "errors"), /\S/);
 }
 
@@ -200,7 +224,7 @@ try {
   await guestExport(sessions[0]);
   console.log("PASS guest export, pending exclusion, offline reload, PNG/JPEG/WebP");
   await onlineExport(sessions[1], sessions[2]);
-  console.log("PASS member sync, offscreen layout, four directions, frozen export");
+  console.log("PASS member sync, offscreen layout, fixed-size glyphs, frozen export, WebP size limit");
   console.log(`Downloaded images: ${output}`);
 } finally {
   await Promise.allSettled(sessions.map((session) => browser(session, "close")));

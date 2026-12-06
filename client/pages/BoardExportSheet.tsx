@@ -1,7 +1,7 @@
 import { useEffect, useLayoutEffect, useMemo, useRef, useState } from "preact/hooks";
 import { LIMITS } from "../../shared/protocol";
 import {
-  boardImageSize, downloadBoardImage, drawBoardImage, EXPORT_FORMATS, prepareBoardImage, supportedExportFormats,
+  boardImageSize, boardImageSizeError, downloadBoardImage, drawBoardImage, EXPORT_FORMATS, prepareBoardImage, supportedExportFormats,
   type BoardExportSnapshot, type ExportFormat,
 } from "../board/export";
 import { Sheet } from "../ui/Sheet";
@@ -18,13 +18,14 @@ export function BoardExportSheet({ snapshot, onClose }: { snapshot: BoardExportS
   const [logo, setLogo] = useState<HTMLImageElement | null>();
   const [formats] = useState(supportedExportFormats);
   const [format, setFormat] = useState<ExportFormat>(EXPORT_FORMATS[0]);
-  const [longEdge, setLongEdge] = useState(1600);
+  const [scale, setScale] = useState(1);
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState("");
   const imageTitle = title.trim() || snapshot.title;
   const imageLogo = showLogo ? logo ?? null : null;
   const dateLabel = showDate ? exportDate.format(snapshot.date) : "";
-  const { width, height, cellPixels } = boardImageSize(board, longEdge);
+  const size = boardImageSize(board, scale);
+  const sizeError = boardImageSizeError(size, format);
 
   useEffect(() => {
     const image = new Image();
@@ -38,20 +39,22 @@ export function BoardExportSheet({ snapshot, onClose }: { snapshot: BoardExportS
   }, []);
 
   useLayoutEffect(() => {
-    drawBoardImage(preview.current!, board, { title: imageTitle, logo: imageLogo, showCount, dateLabel }, 900);
+    const previewScale = Math.min(1, 900 / Math.max(board.width, board.height));
+    drawBoardImage(preview.current!, board, { title: imageTitle, logo: imageLogo, showCount, dateLabel }, previewScale);
   }, [board, imageTitle, imageLogo, showCount, dateLabel]);
 
   async function download() {
-    if (busy) return;
+    if (busy || sizeError) return;
     setBusy(true);
     setError("");
+    const canvas = document.createElement("canvas");
     try {
-      const canvas = document.createElement("canvas");
-      drawBoardImage(canvas, board, { title: imageTitle, logo: imageLogo, showCount, dateLabel }, longEdge);
+      drawBoardImage(canvas, board, { title: imageTitle, logo: imageLogo, showCount, dateLabel }, scale);
       await downloadBoardImage(canvas, imageTitle, format);
     } catch {
-      setError("无法生成图片，请切换文件格式或清晰度后重试。");
+      setError("当前浏览器无法生成这张图片，请切换文件格式或清晰度后重试。");
     } finally {
+      canvas.width = canvas.height = 0;
       setBusy(false);
     }
   }
@@ -62,7 +65,7 @@ export function BoardExportSheet({ snapshot, onClose }: { snapshot: BoardExportS
         <section class="board-export-preview" aria-label="图片预览">
           <div class="board-export-preview-bar">
             <strong>完整盘面</strong>
-            <span>{width} × {height} px</span>
+            <span>{size.width} × {size.height} px</span>
           </div>
           <div class="board-export-image">
             <canvas ref={preview} role="img" aria-label={`完整盘面预览，${imageTitle}`} />
@@ -103,18 +106,17 @@ export function BoardExportSheet({ snapshot, onClose }: { snapshot: BoardExportS
               <select
                 id="board-export-resolution"
                 class="input"
-                value={longEdge}
-                onChange={(event) => setLongEdge(Number(event.currentTarget.value))}
+                value={scale}
+                onChange={(event) => setScale(Number(event.currentTarget.value))}
               >
-                <option value={1600}>标准</option>
-                <option value={2400}>高清</option>
+                <option value={1}>标准</option>
+                <option value={1.5}>高清</option>
               </select>
             </div>
           </div>
           <p class="hint">{format.hint}</p>
-          {cellPixels < 14 && <p class="hint">盘面跨度较大，部分字在整图中可能较小。</p>}
-          {error && <p class="error" role="alert">{error}</p>}
-          <button class="btn primary block" disabled={busy || (showLogo && logo === undefined)} onClick={download}>
+          {(sizeError || error) && <p class="error" role="alert">{sizeError || error}</p>}
+          <button class="btn primary block" disabled={busy || !!sizeError || (showLogo && logo === undefined)} onClick={download}>
             {busy ? "正在生成图片…" : `下载 ${format.name}`}
           </button>
         </div>

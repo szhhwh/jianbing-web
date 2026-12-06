@@ -26,6 +26,10 @@ type ImageOptions = {
 const PAD = 32;
 const BOARD_TOP = 101;
 const FOOTER = 59;
+const CELL_SIZE = 52;
+const MAX_BITMAP_PIXELS = 64 * 1024 * 1024;
+const MAX_BITMAP_EDGE = 32_767;
+const MAX_WEBP_EDGE = 16_383;
 
 export function prepareBoardImage(lines: readonly Line[]) {
   let left = Infinity;
@@ -45,48 +49,56 @@ export function prepareBoardImage(lines: readonly Line[]) {
   top -= 1;
   const columns = right - left + 2;
   const rows = bottom - top + 2;
-  const cellSize = Math.min(52, 736 / Math.max(columns, rows));
-  const frameWidth = Math.max(412, Math.ceil(columns * cellSize));
-  const frameHeight = Math.max(136, Math.ceil(rows * cellSize));
-  const gridLeft = PAD + (frameWidth - columns * cellSize) / 2;
-  const gridTop = BOARD_TOP + (frameHeight - rows * cellSize) / 2;
+  const frameWidth = Math.max(412, columns * CELL_SIZE);
+  const frameHeight = Math.max(136, rows * CELL_SIZE);
+  const gridLeft = PAD + (frameWidth - columns * CELL_SIZE) / 2;
+  const gridTop = BOARD_TOP + (frameHeight - rows * CELL_SIZE) / 2;
   const cells = Array.from(buildGrid(lines), ([key, cell]) => {
     const comma = key.indexOf(",");
     return {
-      x: gridLeft + (Number(key.slice(0, comma)) - left + 0.5) * cellSize,
-      y: gridTop + (Number(key.slice(comma + 1)) - top + 0.5) * cellSize,
+      x: gridLeft + (Number(key.slice(0, comma)) - left + 0.5) * CELL_SIZE,
+      y: gridTop + (Number(key.slice(comma + 1)) - top + 0.5) * CELL_SIZE,
       ch: cell.ch,
       shared: cell.ids.length > 1,
     };
   });
   return {
     width: frameWidth + PAD * 2, height: BOARD_TOP + frameHeight + FOOTER, frameWidth, frameHeight,
-    gridLeft, gridTop, left, top, columns, rows, cellSize, cells, bands,
+    gridLeft, gridTop, left, top, columns, rows, cells, bands,
   };
 }
 
 type BoardImage = ReturnType<typeof prepareBoardImage>;
 
-export function boardImageSize(board: BoardImage, longEdge: number) {
-  const scale = longEdge / Math.max(board.width, board.height);
+export function boardImageSize(board: BoardImage, scale: number) {
   return {
     width: Math.round(board.width * scale),
     height: Math.round(board.height * scale),
-    cellPixels: board.cellSize * scale,
   };
+}
+
+export function boardImageSizeError({ width, height }: ReturnType<typeof boardImageSize>, format: ExportFormat) {
+  const longEdge = Math.max(width, height);
+  if (longEdge > MAX_BITMAP_EDGE || width * height > MAX_BITMAP_PIXELS) {
+    return "图片尺寸过大，无法生成当前清晰度的整盘图片。";
+  }
+  if (format.mime === "image/webp" && longEdge > MAX_WEBP_EDGE) {
+    return "图片尺寸超出 WebP 的上限，请选择 PNG 或 JPEG。";
+  }
+  return "";
 }
 
 function drawGrid(ctx: CanvasRenderingContext2D, board: BoardImage) {
   ctx.beginPath();
   for (let column = 0; column <= board.columns; column++) {
-    const x = board.gridLeft + column * board.cellSize;
+    const x = board.gridLeft + column * CELL_SIZE;
     ctx.moveTo(x, board.gridTop);
-    ctx.lineTo(x, board.gridTop + board.rows * board.cellSize);
+    ctx.lineTo(x, board.gridTop + board.rows * CELL_SIZE);
   }
   for (let row = 0; row <= board.rows; row++) {
-    const y = board.gridTop + row * board.cellSize;
+    const y = board.gridTop + row * CELL_SIZE;
     ctx.moveTo(board.gridLeft, y);
-    ctx.lineTo(board.gridLeft + board.columns * board.cellSize, y);
+    ctx.lineTo(board.gridLeft + board.columns * CELL_SIZE, y);
   }
   ctx.lineWidth = 0.8;
   ctx.strokeStyle = "rgba(120,96,70,0.18)";
@@ -94,8 +106,7 @@ function drawGrid(ctx: CanvasRenderingContext2D, board: BoardImage) {
 }
 
 function drawPoems(ctx: CanvasRenderingContext2D, board: BoardImage) {
-  const cell = board.cellSize;
-  const lineWidth = Math.min(1, cell * 0.1);
+  const cell = CELL_SIZE;
   for (const band of board.bands) {
     const x = board.gridLeft + (band.x0 - board.left + 0.07) * cell;
     const y = board.gridTop + (band.y0 - board.top + 0.07) * cell;
@@ -105,7 +116,7 @@ function drawPoems(ctx: CanvasRenderingContext2D, board: BoardImage) {
     ctx.roundRect(x, y, width, height, cell * 0.24);
     ctx.fillStyle = `hsla(${band.hue}, 38%, 42%, 0.20)`;
     ctx.fill();
-    ctx.lineWidth = lineWidth;
+    ctx.lineWidth = 1;
     ctx.strokeStyle = `hsla(${band.hue}, 38%, 40%, 0.46)`;
     ctx.stroke();
   }
@@ -138,8 +149,8 @@ function drawPoems(ctx: CanvasRenderingContext2D, board: BoardImage) {
   }
 }
 
-export function drawBoardImage(canvas: HTMLCanvasElement, board: BoardImage, options: ImageOptions, longEdge: number) {
-  const size = boardImageSize(board, longEdge);
+export function drawBoardImage(canvas: HTMLCanvasElement, board: BoardImage, options: ImageOptions, scale: number) {
+  const size = boardImageSize(board, scale);
   canvas.width = size.width;
   canvas.height = size.height;
   const ctx = canvas.getContext("2d");
@@ -147,7 +158,7 @@ export function drawBoardImage(canvas: HTMLCanvasElement, board: BoardImage, opt
 
   ctx.fillStyle = "#fffaf0";
   ctx.fillRect(0, 0, size.width, size.height);
-  ctx.scale(size.width / board.width, size.height / board.height);
+  ctx.scale(scale, scale);
   ctx.textBaseline = "middle";
   ctx.textAlign = "left";
   ctx.font = `700 43px ${BOARD_FONT}`;
@@ -168,7 +179,7 @@ export function drawBoardImage(canvas: HTMLCanvasElement, board: BoardImage, opt
   ctx.lineWidth = 1;
   ctx.strokeStyle = "#d5c3a9";
   ctx.stroke();
-  if (board.cellSize >= 3) drawGrid(ctx, board);
+  if (CELL_SIZE * scale >= 3) drawGrid(ctx, board);
   drawPoems(ctx, board);
 
   const meta = [options.showCount ? `${board.bands.length} 句` : "", options.dateLabel].filter(Boolean).join(" · ");
