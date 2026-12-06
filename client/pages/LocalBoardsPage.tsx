@@ -5,9 +5,9 @@ import {
   createGuestBoard, deleteGuestBoard, GUEST_BOARD_ID, GuestBoardMissing, listGuestBoards, renameGuestBoard,
 } from "../room/guest-board";
 import { clearBoardCache } from "../room/store";
-import { navigate } from "../router";
+import { openPage, openPanel, routes, useRoute } from "../router";
 import { BoardDetails } from "../ui/BoardDetails";
-import { BoardManagementActions, BoardManagementSheet, type BoardManagementSelection } from "../ui/BoardManagementSheet";
+import { BoardManagementActions, BoardManagementSheet } from "../ui/BoardManagementSheet";
 import { BoardNameForm } from "../ui/BoardNameForm";
 import { Icon } from "../ui/Icon";
 import { Sheet } from "../ui/Sheet";
@@ -15,9 +15,10 @@ import { Sheet } from "../ui/Sheet";
 export function LocalBoardsPanel() {
   const [boards, setBoards] = useState<BoardInfo[] | null>(null);
   const [failed, setFailed] = useState(false);
-  const [creating, setCreating] = useState(false);
-  const [managing, setManaging] = useState(false);
-  const [selection, setSelection] = useState<BoardManagementSelection | null>(null);
+  const { panel, panels, closePanel, replacePanelWithPage } = useRoute();
+  const creating = panel?.kind === "new-local-board";
+  const managing = panels.some((item) => item.kind === "local-manage");
+  const selection = panel?.kind === "board-action" ? panel : null;
   const managed = boards?.find((board) => board.id === selection?.id);
 
   useEffect(() => {
@@ -38,14 +39,11 @@ export function LocalBoardsPanel() {
     };
   }, []);
 
-  function open(id: string) {
-    navigate(`/guest/${id}`);
-  }
-
   async function create(name: string) {
     try {
       const board = await createGuestBoard(name);
-      open(board.id);
+      setBoards((current) => current && sortBoards([...current, board]));
+      replacePanelWithPage(routes.guestBoard(board.id));
     } catch {
       throw new Error(t("boards.localSaveError"));
     }
@@ -77,12 +75,15 @@ export function LocalBoardsPanel() {
         {managing ? (
           <h2>{t("boards.localTitle")}</h2>
         ) : (
-          <button class="btn primary" disabled={failed} onClick={() => setCreating(true)}>
+          <button class="btn primary" disabled={failed} onClick={() => openPanel({ kind: "new-local-board" })}>
             <Icon name="plus" size="sm" />
             {t("boards.newBoardBtn")}
           </button>
         )}
-        <button class="btn" disabled={!managing && (failed || !boards?.length)} onClick={() => setManaging(!managing)}>
+        <button class="btn" disabled={!managing && (failed || !boards?.length)} onClick={() => {
+          if (managing) closePanel();
+          else openPanel({ kind: "local-manage" });
+        }}>
           {managing ? t("common.done") : t("boards.manageBoards")}
         </button>
       </div>
@@ -94,18 +95,18 @@ export function LocalBoardsPanel() {
         {boards?.map((board) => managing ? (
           <div class="room-card board-list-card" key={board.id}>
             <BoardDetails board={board} />
-            <BoardManagementActions board={board} onSelect={setSelection} />
+            <BoardManagementActions board={board} onSelect={(action) => openPanel({ kind: "board-action", ...action })} />
           </div>
         ) : (
-          <button class="room-card" key={board.id} onClick={() => open(board.id)}>
+          <button class="room-card" key={board.id} onClick={() => openPage(routes.guestBoard(board.id))}>
             <BoardDetails board={board} />
             <Icon name="chevronRight" size="sm" class="room-card-chevron" />
           </button>
         ))}
       </div>
       {creating && (
-        <Sheet title={t("boards.newLocalBoardTitle")} onClose={() => setCreating(false)}>
-          <BoardNameForm onSave={create} onClose={() => setCreating(false)} />
+        <Sheet title={t("boards.newLocalBoardTitle")} onClose={closePanel}>
+          <BoardNameForm onSave={create} onClose={closePanel} />
         </Sheet>
       )}
       {selection && managed && (
@@ -115,7 +116,7 @@ export function LocalBoardsPanel() {
           action={selection.action}
           onRename={(name) => rename(managed.id, name)}
           onDelete={() => remove(managed.id)}
-          onClose={() => setSelection(null)}
+          onClose={closePanel}
         />
       )}
     </>

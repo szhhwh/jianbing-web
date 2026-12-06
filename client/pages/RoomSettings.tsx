@@ -3,16 +3,17 @@ import { LIMITS } from "../../shared/protocol";
 import { t } from "../../shared/i18n";
 import { api, errMsg } from "../api";
 import type { RoomStore } from "../room/store";
-import { navigate } from "../router";
+import { openPanel, showHome, useRoute } from "../router";
 import { Sheet } from "../ui/Sheet";
 import { toast } from "../ui/Toast";
 
-export function RoomSettingsSheet(props: { store: RoomStore; onClose: () => void }) {
+export function RoomSettingsSheet(props: { store: RoomStore }) {
   const { store } = props;
   const room = store.room!;
   const isOwner = store.me?.role === "owner";
   const [name, setName] = useState(room.name);
-  const [confirmDelete, setConfirmDelete] = useState(false);
+  const { href, panel, closePanel } = useRoute();
+  const confirmDelete = panel?.kind === "room-delete";
   const [confirmName, setConfirmName] = useState("");
   const [busy, setBusy] = useState(false);
   const link = `${location.origin}/r/${room.id}?c=${room.inviteCode}`;
@@ -55,7 +56,7 @@ export function RoomSettingsSheet(props: { store: RoomStore; onClose: () => void
   );
 
   return (
-    <Sheet title={t("roomSettings.title")} onClose={props.onClose}>
+    <Sheet title={t("roomSettings.title")} onClose={closePanel} closeDisabled={busy}>
       {isOwner ? (
         <div class="field">
           <label>{t("roomSettings.roomNameLabel")}</label>
@@ -168,7 +169,7 @@ export function RoomSettingsSheet(props: { store: RoomStore; onClose: () => void
             </p>
             <input class="input" value={confirmName} onInput={(e) => setConfirmName(e.currentTarget.value)} />
             <div class="sheet-actions">
-              <button class="btn" onClick={() => setConfirmDelete(false)}>
+              <button class="btn" disabled={busy} onClick={closePanel}>
                 {t("common.cancel")}
               </button>
               <button
@@ -177,7 +178,7 @@ export function RoomSettingsSheet(props: { store: RoomStore; onClose: () => void
                 onClick={() =>
                   call(async () => {
                     const result = await api(`/api/rooms/${room.id}`, { method: "DELETE", body: { confirmName: confirmName.trim() } });
-                    navigate("/", true);
+                    showHome("online", href);
                     return result;
                   }, t("roomSettings.roomDeleted"))
                 }
@@ -187,7 +188,10 @@ export function RoomSettingsSheet(props: { store: RoomStore; onClose: () => void
             </div>
           </div>
         ) : (
-          <button class="btn danger block" onClick={() => setConfirmDelete(true)}>
+          <button class="btn danger block" disabled={busy} onClick={() => {
+            setConfirmName("");
+            openPanel({ kind: "room-delete" });
+          }}>
             {t("roomSettings.deleteRoomBtn")}
           </button>
         )
@@ -199,7 +203,7 @@ export function RoomSettingsSheet(props: { store: RoomStore; onClose: () => void
             if (confirm(t("roomSettings.leaveConfirm")))
               call(async () => {
                 const result = await api(`/api/rooms/${room.id}/leave`, { body: {} });
-                navigate("/", true);
+                showHome("online", href);
                 return result;
               }, t("roomSettings.leftRoom"));
           }}

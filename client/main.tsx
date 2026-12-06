@@ -3,9 +3,8 @@ import { useEffect, useRef, useState } from "preact/hooks";
 import type { Me } from "../shared/protocol";
 import { t } from "../shared/i18n";
 import { api, errMsg } from "./api";
-import { readHomeMode } from "./home-mode";
 import { usePwaUpdate } from "./pwa-update";
-import { navigate, safeNext, useLocation } from "./router";
+import { authDestination, finishAuth, replacePage, routes, showHome, startRouter, useRoute } from "./router";
 import { Toasts } from "./ui/Toast";
 import { AuthPage } from "./pages/AuthPage";
 import { HomePage, type ConnectionStatus } from "./pages/HomePage";
@@ -16,38 +15,13 @@ import "./styles.css";
 document.addEventListener("gesturestart", (e) => e.preventDefault());
 document.addEventListener("dblclick", (e) => e.preventDefault(), { passive: false });
 
-function Redirect({ to }: { to: string }) {
-  useEffect(() => navigate(to, true), [to]);
-  return null;
-}
-
-function Pages({
-  path,
-  query,
-  user,
-  setUser,
-}: ReturnType<typeof useLocation> & { user: Me | null; setUser: (user: Me | null) => void }) {
-  const authPaths = ["/login", "/register", "/recover"];
-  if (authPaths.includes(path)) {
-    if (user) return <Redirect to={safeNext(query.get("next"))} />;
-    return <AuthPage mode={path.slice(1) as "login" | "register" | "recover"} onAuthed={setUser} />;
-  }
-  if (!user) {
-    const next = encodeURIComponent(path + location.search);
-    return <Redirect to={`/login?next=${next}`} />;
-  }
-  const m = path.match(/^\/r\/([a-z0-9]+)\/?$/);
-  if (m) return <RoomPage key={m[1]} roomId={m[1]} inviteCode={query.get("c")} />;
-  return <Redirect to="/" />;
-}
-
 function StartPage({ status, retry }: { status: string; retry?: () => void }) {
   return (
     <main class="page start-page">
       <h1 class="brand">{t("app.name")}</h1>
       <p class="brand-sub">{t("app.subtitle")}</p>
       <div class="card start-actions">
-        <button class="btn primary block" onClick={() => navigate("/guest")}>
+        <button class="btn primary block" onClick={() => showHome("local")}>
           {t("start.guestPlay")}
         </button>
         <p class="hint">{t("start.guestHint")}</p>
@@ -59,11 +33,9 @@ function StartPage({ status, retry }: { status: string; retry?: () => void }) {
 }
 
 function App() {
-  const loc = useLocation();
+  const { route, href } = useRoute();
   const pwaUpdate = usePwaUpdate();
-  const local = loc.path === "/guest" || loc.path === "/guest/";
-  const guestBoard = loc.path.match(/^\/guest\/([a-z0-9-]+)\/?$/);
-  const online = !local && !guestBoard;
+  const online = route.kind !== "guest-board" && !(route.kind === "home" && route.mode === "local");
   const [user, setUser] = useState<Me | null>();
   const [connection, setConnection] = useState<ConnectionStatus>("checking");
   const [connectionError, setConnectionError] = useState("");
@@ -116,13 +88,20 @@ function App() {
     };
   }, [online, attempt]);
 
+  useEffect(() => {
+    if (route.kind === "unknown") replacePage(routes.home());
+    if (connection !== "ready") return;
+    if (route.kind === "room" && user === null) replacePage(routes.auth("login", href));
+    if (route.kind === "auth" && user) finishAuth(authDestination(route.next), href);
+  }, [route, href, connection, user]);
+
   const retry = () => setAttempt((n) => n + 1);
-  if (guestBoard) return <GuestPage key={guestBoard[1]} boardId={guestBoard[1]} />;
-  if (loc.path === "/" || local) {
+  if (route.kind === "guest-board") return <GuestPage key={route.id} boardId={route.id} />;
+  if (route.kind === "home") {
     return (
       <HomePage
         user={user}
-        local={local}
+        local={route.mode === "local"}
         connection={connection}
         connectionError={connectionError}
         onLogout={() => setUser(null)}
@@ -135,11 +114,12 @@ function App() {
 
   return (
     <>
-      {user !== undefined && (
-        <div style={{ display: "contents" }} inert={connection !== "ready"}>
-          <Pages key={user?.id} {...loc} user={user} setUser={setUser} />
-        </div>
-      )}
+      <div style={{ display: "contents" }} inert={connection !== "ready"}>
+        {route.kind === "room" && user && <RoomPage key={`${user.id}:${route.id}`} roomId={route.id} inviteCode={route.invite} />}
+        {route.kind === "auth" && user === null && (
+          <AuthPage key={href} mode={route.mode} next={route.next} onAuthed={setUser} />
+        )}
+      </div>
       {connection !== "ready" && (
         <div class="start-overlay">
           <StartPage
@@ -152,15 +132,15 @@ function App() {
   );
 }
 
-// PWA 从根路径启动，先恢复首页模式再挂载路由。
-if (location.pathname === "/" && readHomeMode() === "local") {
-  history.replaceState(history.state, "", `/guest${location.search}${location.hash}`);
+async function start() {
+  await startRouter();
+  render(
+    <>
+      <App />
+      <Toasts />
+    </>,
+    document.getElementById("app")!,
+  );
 }
 
-render(
-  <>
-    <App />
-    <Toasts />
-  </>,
-  document.getElementById("app")!,
-);
+void start();

@@ -1,5 +1,5 @@
 import { flushSync } from "preact/compat";
-import { useEffect, useReducer, useRef, useState } from "preact/hooks";
+import { useEffect, useLayoutEffect, useReducer, useRef, useState } from "preact/hooks";
 import type { Line, RoomBoards } from "../../shared/protocol";
 import { t, zhCN } from "../../shared/i18n";
 import { axisOf, flipped, normalizeText, rotated, step, type Orientation } from "../../shared/rules";
@@ -11,7 +11,7 @@ import { ORIENT_LABEL, OrientSeg } from "../room/OrientSeg";
 import { PoemSuggest, SuggestToggle, useSuggestPref } from "../room/PoemSuggest";
 import { RoomStore, reasonText } from "../room/store";
 import { trackViewportOcclusion } from "../room/viewport";
-import { navigate } from "../router";
+import { clearRoomInvite, openPanel, replacePanel, showHome, useRoute } from "../router";
 import { Icon } from "../ui/Icon";
 import { haptic } from "../ui/motion";
 import { Sheet } from "../ui/Sheet";
@@ -26,47 +26,54 @@ type Phase =
   | { k: "error"; msg: string }
   | { k: "ready"; boardState: RoomBoards };
 
-type BoardsPanel = "closed" | "list" | "manage";
-
 export function RoomPage(props: { roomId: string; inviteCode: string | null }) {
   const { roomId, inviteCode } = props;
   const [phase, setPhase] = useState<Phase>({ k: "loading" });
   const [busy, setBusy] = useState(false);
-  const [boardsPanel, setBoardsPanel] = useState<BoardsPanel>("closed");
+  const request = useRef<AbortController>();
 
-  const enter = async () => {
-    const { boardState } = await api<{ boardState: RoomBoards }>(`/api/rooms/${roomId}`);
-    if (location.search) history.replaceState(null, "", `/r/${roomId}`);
+  const enter = async (signal?: AbortSignal) => {
+    const { boardState } = await api<{ boardState: RoomBoards }>(`/api/rooms/${roomId}`, { signal });
+    if (signal?.aborted) return;
+    clearRoomInvite(roomId);
     setPhase({ k: "ready", boardState });
   };
 
   useEffect(() => {
+    const controller = new AbortController();
+    request.current = controller;
+    const { signal } = controller;
     (async () => {
       try {
-        await enter();
+        await enter(signal);
       } catch (e) {
+        if (signal.aborted) return;
         if (e instanceof ApiError && e.status === 403 && inviteCode) {
           try {
-            const p = await api(`/api/rooms/${roomId}/preview?c=${encodeURIComponent(inviteCode)}`);
-            setPhase({ k: "join", ...p });
+            const p = await api(`/api/rooms/${roomId}/preview?c=${encodeURIComponent(inviteCode)}`, { signal });
+            if (!signal.aborted) setPhase({ k: "join", ...p });
           } catch (e2) {
-            setPhase({ k: "error", msg: errMsg(e2) });
+            if (!signal.aborted) setPhase({ k: "error", msg: errMsg(e2) });
           }
         } else {
           setPhase({ k: "error", msg: errMsg(e) });
         }
       }
     })();
+    return () => controller.abort();
   }, [roomId]);
 
   async function join() {
+    const signal = request.current?.signal;
     setBusy(true);
     try {
-      const { warning } = await api<{ warning?: string }>(`/api/rooms/${roomId}/join`, { body: { code: inviteCode } });
+      const { warning } = await api<{ warning?: string }>(`/api/rooms/${roomId}/join`, { body: { code: inviteCode }, signal });
+      if (signal?.aborted) return;
       if (warning) toast(warning, "error");
       haptic("success");
-      await enter();
+      await enter(signal);
     } catch (e) {
+      if (signal?.aborted) return;
       toast(errMsg(e), "error");
       setBusy(false);
     }
@@ -87,7 +94,7 @@ export function RoomPage(props: { roomId: string; inviteCode: string | null }) {
       <div class="page">
         <div class="card join-card">
           <p style={{ fontFamily: "var(--kai)", fontSize: 20 }}>{phase.msg}</p>
-          <button class="btn primary" onClick={() => navigate("/")}>
+          <button class="btn primary" onClick={() => showHome()}>
             {t("room.backHome")}
           </button>
         </div>
@@ -104,7 +111,7 @@ export function RoomPage(props: { roomId: string; inviteCode: string | null }) {
             {t("room.memberCount", { count: phase.memberCount })}
           </div>
           <div class="sheet-actions">
-            <button class="btn" onClick={() => navigate("/")}>
+            <button class="btn" onClick={() => showHome()}>
               {t("room.declineJoin")}
             </button>
             <button class="btn primary" disabled={busy} onClick={join}>
@@ -122,8 +129,6 @@ export function RoomPage(props: { roomId: string; inviteCode: string | null }) {
       online={{
         boardState: phase.boardState,
         onBoards: (boardState) => setPhase({ k: "ready", boardState }),
-        panel: boardsPanel,
-        onPanel: setBoardsPanel,
       }}
     />
   );
@@ -146,8 +151,6 @@ function RoomView(props: {
   online?: {
     boardState: RoomBoards;
     onBoards: (state: RoomBoards) => void;
-    panel: BoardsPanel;
-    onPanel: (panel: BoardsPanel) => void;
   };
 }) {
   const roomRef = useRef<HTMLDivElement>(null);
@@ -164,18 +167,20 @@ function RoomView(props: {
   const boardRef = useRef<Board | null>(null);
   const [, force] = useReducer((x: number) => x + 1, 0);
 
-  const [composerOpen, setComposerOpen] = useState(false);
+  const { panel, panels, closePanel, href } = useRoute();
+  const composerOpen = panel?.kind === "composer";
   const [target, setTarget] = useState<Target | null>(null);
   const [text, setText] = useState(() => store.getDraft());
   const [orient, setOrient] = useState<Orientation>("h");
   const [inputErr, setInputErr] = useState("");
-  const [settings, setSettings] = useState(false);
-  const [moreOpen, setMoreOpen] = useState(false);
-  const [exportSnapshot, setExportSnapshot] = useState<BoardExportSnapshot | null>(null);
+  const moreOpen = panel?.kind === "room-more";
+  const exportSnapshot = useRef<BoardExportSnapshot | null>(null);
   const [suggestOn, setSuggestOn] = useSuggestPref();
   const [hideSuggestFor, setHideSuggestFor] = useState("");
   const composerOpenRef = useRef(false);
   composerOpenRef.current = composerOpen;
+  const closePanelRef = useRef(closePanel);
+  closePanelRef.current = closePanel;
   const targetRef = useRef<Target | null>(null);
   targetRef.current = target;
 
@@ -279,7 +284,7 @@ function RoomView(props: {
       }
       setTarget(nextTarget);
       setInputErr("");
-      setComposerOpen(true);
+      if (!composerOpenRef.current) openPanel({ kind: "composer" });
       store.clearSelection();
     });
     inputRef.current?.focus({ preventScroll: true });
@@ -288,12 +293,15 @@ function RoomView(props: {
   }
 
   function closeComposer() {
+    closePanelRef.current();
+  }
+
+  useLayoutEffect(() => {
+    if (composerOpen) return;
     if (targetRef.current?.kind === "edit") setText(store.getDraft());
-    setComposerOpen(false);
     setTarget(null);
     setInputErr("");
-    inputRef.current?.blur();
-  }
+  }, [composerOpen]);
 
   function selectAt(info: CellInfo) {
     const cur = store.selected;
@@ -386,10 +394,8 @@ function RoomView(props: {
   }
 
   function closeComposerAfterGenerate() {
-    setComposerOpen(false);
-    setTarget(null);
-    setInputErr("");
     inputRef.current?.blur();
+    closeComposer();
     // 等键盘收起后再确保待定块可见
     setTimeout(() => boardRef.current?.ensurePendingVisible(), 260);
   }
@@ -422,18 +428,24 @@ function RoomView(props: {
   const canExport = store.synced && !!exportTitle && store.lines.size > 0;
   const onlineCount = store.online.size;
   const status = store.status;
-  const visibleExport = status === "ended" ? null : exportSnapshot;
+  if (panel?.kind === "board-export" && !exportSnapshot.current && canExport && exportTitle) {
+    exportSnapshot.current = { title: exportTitle, lines: [...store.lines.values()], date: Date.now() };
+  }
+  const visibleExport = status !== "ended" && panel?.kind === "board-export" ? exportSnapshot.current : null;
   const connecting = status === "connecting" || status === "reconnecting";
   const storageFailed = status === "storage-error";
   const selLine = store.selected ? store.lines.get(store.selected.lineId) : undefined;
   const selCh = store.selected ? store.grid.get(`${store.selected.x},${store.selected.y}`)?.ch : undefined;
+  const settings = status !== "ended" && room && (panel?.kind === "room-settings" || panel?.kind === "room-delete");
+  const boardsOpen = !!props.online && panels.some((item) => item.kind === "room-boards") && status === "open";
+  const backToList = () => showHome(store.guest ? "local" : "online", href);
 
   const roomView = (
-    <div class="room" ref={roomRef} inert={connecting || storageFailed || (status === "open" && moreOpen) || !!visibleExport}>
+    <div class="room" ref={roomRef} inert={connecting || storageFailed || (status === "open" && moreOpen) || !!visibleExport || !!settings || boardsOpen}>
       <canvas ref={canvasRef} class="board-canvas" />
 
       <div class="topbar" ref={topRef}>
-        <button class="icon-btn" aria-label={t("common.back")} onClick={() => navigate(store.guest ? "/guest" : "/")}>
+        <button class="icon-btn" aria-label={t("common.back")} onClick={backToList}>
           <Icon name="back" />
         </button>
         {store.guest ? (
@@ -442,7 +454,10 @@ function RoomView(props: {
             <div class="s">{t("room.guestSubtitle", { count: store.lines.size })}</div>
           </div>
         ) : (
-          <button class="room-title" onClick={() => props.online?.onPanel("list")} aria-haspopup="dialog">
+          <button class="room-title" onClick={() => {
+            if (composerOpen) replacePanel({ kind: "room-boards" });
+            else openPanel({ kind: "room-boards" });
+          }} aria-haspopup="dialog">
             <div class="t">{room?.name ?? "　"}</div>
             <div class="s">
               <span class="board-name">{boardName}</span>
@@ -485,8 +500,8 @@ function RoomView(props: {
           <Icon name="fit" />
         </button>
         <button class="icon-btn" aria-label={t("room.more")} aria-haspopup="dialog" onClick={() => {
-          if (composerOpen) closeComposer();
-          setMoreOpen(true);
+          if (composerOpen) replacePanel({ kind: "room-more" });
+          else openPanel({ kind: "room-more" });
         }}>
           <Icon name="more" />
         </button>
@@ -720,37 +735,34 @@ function RoomView(props: {
                 ? t("room.endedKicked")
                 : t("room.endedNotMember")}
           </div>
-          <button class="btn primary" onClick={() => navigate("/")}>
+          <button class="btn primary" onClick={backToList}>
             {t("room.backHome")}
           </button>
         </div>
       )}
 
-      {settings && room && <RoomSettingsSheet store={store} onClose={() => setSettings(false)} />}
-      {props.online && props.online.panel !== "closed" && status === "open" && (
-        <RoomBoardsSheet
-          roomId={store.roomId}
-          state={props.online.boardState}
-          owner={store.me?.role === "owner"}
-          managing={props.online.panel === "manage"}
-          onManage={(manage) => props.online?.onPanel(manage ? "manage" : "list")}
-          activeLineCount={store.lines.size}
-          activeEditedAt={store.lastBoardEditAt}
-          onClose={() => props.online?.onPanel("closed")}
-        />
-      )}
     </div>
   );
 
   return (
     <>
       {roomView}
+      {settings && <RoomSettingsSheet store={store} />}
+      {props.online && boardsOpen && (
+        <RoomBoardsSheet
+          roomId={store.roomId}
+          state={props.online.boardState}
+          owner={store.me?.role === "owner"}
+          activeLineCount={store.lines.size}
+          activeEditedAt={store.lastBoardEditAt}
+        />
+      )}
       {moreOpen && status === "open" && (
-        <Sheet title={t("room.more")} onClose={() => setMoreOpen(false)}>
+        <Sheet title={t("room.more")} onClose={closePanel}>
           <button class="btn block" disabled={!canExport} onClick={() => {
             if (!canExport || !exportTitle) return;
-            setExportSnapshot({ title: exportTitle, lines: [...store.lines.values()], date: Date.now() });
-            setMoreOpen(false);
+            exportSnapshot.current = { title: exportTitle, lines: [...store.lines.values()], date: Date.now() };
+            replacePanel({ kind: "board-export" });
           }}>
             <Icon name="image" size="sm" />
             {t("room.exportBoard")}
@@ -758,8 +770,7 @@ function RoomView(props: {
           {!canExport && <p class="hint">{t("room.exportEmptyHint")}</p>}
           {!store.guest && room && (
             <button class="btn block room-more-settings" onClick={() => {
-              setMoreOpen(false);
-              setSettings(true);
+              replacePanel({ kind: "room-settings" });
             }}>
               <Icon name="settings" size="sm" />
               {t("room.roomSettings")}
@@ -768,7 +779,7 @@ function RoomView(props: {
         </Sheet>
       )}
       {visibleExport && (
-        <BoardExportSheet snapshot={visibleExport} onClose={() => setExportSnapshot(null)} />
+        <BoardExportSheet snapshot={visibleExport} onClose={closePanel} />
       )}
       {!visibleExport && (connecting || storageFailed) && (
         <div class="connection-screen">
@@ -792,7 +803,7 @@ function RoomView(props: {
                 {t("start.retryOnline")}
               </button>
             )}{" "}
-            <button class="btn" onClick={() => navigate(store.guest ? "/guest" : "/")}>
+            <button class="btn" onClick={backToList}>
               {store.guest ? t("room.backToLocalBoards") : t("room.backHome")}
             </button>
           </div>

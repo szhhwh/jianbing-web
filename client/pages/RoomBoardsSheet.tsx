@@ -2,8 +2,9 @@ import { useState } from "preact/hooks";
 import { LIMITS, sortBoards, type RoomBoards } from "../../shared/protocol";
 import { t } from "../../shared/i18n";
 import { api, errMsg } from "../api";
+import { openPanel, useRoute } from "../router";
 import { BoardDetails } from "../ui/BoardDetails";
-import { BoardManagementActions, BoardManagementSheet, type BoardManagementSelection } from "../ui/BoardManagementSheet";
+import { BoardManagementActions, BoardManagementSheet } from "../ui/BoardManagementSheet";
 import { BoardNameForm } from "../ui/BoardNameForm";
 import { Icon } from "../ui/Icon";
 import { Sheet } from "../ui/Sheet";
@@ -12,23 +13,21 @@ export function RoomBoardsSheet(props: {
   roomId: string;
   state: RoomBoards;
   owner: boolean;
-  managing: boolean;
-  onManage: (manage: boolean) => void;
   activeLineCount: number;
   activeEditedAt: number | null;
-  onClose: () => void;
 }) {
-  const [creating, setCreating] = useState(false);
+  const { panel, panels, closePanel } = useRoute();
+  const creating = props.owner && panel?.kind === "new-room-board";
   const [switching, setSwitching] = useState(false);
   const [error, setError] = useState("");
-  const [selection, setSelection] = useState<BoardManagementSelection | null>(null);
+  const selection = panel?.kind === "board-action" ? panel : null;
   const path = `/api/rooms/${props.roomId}/boards`;
   const boards = sortBoards(props.state.boards.map((board) => board.id === props.state.activeBoardId ? {
     ...board,
     lineCount: props.activeLineCount,
     savedAt: Math.max(board.savedAt ?? 0, props.activeEditedAt ?? 0) || null,
   } : board));
-  const managing = props.owner && props.managing;
+  const managing = props.owner && panels.some((item) => item.kind === "room-manage");
   const managed = managing ? boards.find((board) => board.id === selection?.id) : undefined;
 
   async function activate(boardId: string) {
@@ -37,7 +36,7 @@ export function RoomBoardsSheet(props: {
     setError("");
     try {
       await api(`${path}/${boardId}/activate`, { method: "POST" });
-      props.onClose();
+      closePanel();
     } catch (error) {
       setError(errMsg(error));
     } finally {
@@ -59,7 +58,7 @@ export function RoomBoardsSheet(props: {
         onRename={async (name) => { await api(boardPath, { method: "PATCH", body: { name } }); }}
         onDelete={async () => { await api(boardPath, { method: "DELETE" }); }}
         afterDelete={afterDelete}
-        onClose={() => setSelection(null)}
+        onClose={closePanel}
       />
     );
   }
@@ -68,16 +67,20 @@ export function RoomBoardsSheet(props: {
     <Sheet
       title={creating ? t("boards.newRoomBoardTitle") : t("boards.roomBoardsTitle")}
       titleAction={props.owner && !creating && (
-        <button class="btn small" disabled={switching} onClick={() => props.onManage(!managing)}>
+        <button class="btn small" disabled={switching} onClick={() => {
+          if (managing) closePanel();
+          else openPanel({ kind: "room-manage" });
+        }}>
           {managing ? t("common.done") : t("boards.manageBoards")}
         </button>
       )}
-      onClose={props.onClose}
+      onClose={closePanel}
+      closeDisabled={switching}
     >
       {creating ? (
         <BoardNameForm
           onSave={async (name) => { await api(path, { body: { name } }); }}
-          onClose={() => setCreating(false)}
+          onClose={closePanel}
         />
       ) : (
         <>
@@ -95,14 +98,14 @@ export function RoomBoardsSheet(props: {
                       </button>
                     )}
                   </div>
-                  {managing && <BoardManagementActions board={board} onSelect={setSelection} />}
+                  {managing && <BoardManagementActions board={board} onSelect={(action) => openPanel({ kind: "board-action", ...action })} />}
                 </div>
               );
             })}
           </div>
           {error && <p class="error" role="alert">{error}</p>}
           {props.owner && !managing && props.state.boards.length < LIMITS.maxBoardsPerRoom && (
-            <button class="btn primary block room-add-board" disabled={switching} onClick={() => setCreating(true)}>
+            <button class="btn primary block room-add-board" disabled={switching} onClick={() => openPanel({ kind: "new-room-board" })}>
               <Icon name="plus" size="sm" />
               {t("boards.newBoardBtn")}
             </button>

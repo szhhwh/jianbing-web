@@ -351,16 +351,17 @@ button.home-update-indicator:focus-visible {
   background: var(--paper-2);
   border-radius: 12px;
 }
-.play-modes a {
+.play-modes button {
   flex: 1;
   min-height: 42px;
   display: grid;
   place-items: center;
+  border: 0;
   border-radius: 9px;
+  background: transparent;
   color: var(--ink-2);
-  text-decoration: none;
 }
-.play-modes a[aria-current="page"] {
+.play-modes button[aria-current="page"] {
   background: var(--card);
   color: var(--ink);
   font-weight: 650;

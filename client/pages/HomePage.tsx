@@ -5,7 +5,7 @@ import { LIMITS, type Me, type RoomSummary } from "../../shared/protocol";
 import { t, zhCN } from "../../shared/i18n";
 import { api, errMsg } from "../api";
 import { writeHomeMode } from "../home-mode";
-import { navigate } from "../router";
+import { openPage, openPanel, routes, showHome, useRoute } from "../router";
 import { Icon } from "../ui/Icon";
 import { Sheet } from "../ui/Sheet";
 import { toast } from "../ui/Toast";
@@ -40,36 +40,30 @@ export function HomePage(props: {
   onUpdate: () => void;
 }) {
   const { user, local } = props;
-  const [account, setAccount] = useState(false);
+  const { panel, closePanel, replacePanelWithPage } = useRoute();
 
   useLayoutEffect(() => {
     writeHomeMode(local ? "local" : "online");
   }, [local]);
-
-  function pickMode(event: MouseEvent, path: string) {
-    if (event.ctrlKey || event.metaKey || event.shiftKey || event.altKey) return;
-    event.preventDefault();
-    if (path !== location.pathname) navigate(path);
-  }
 
   return (
     <main class="page home-page">
       <div class="home-header">
         <h1>{t("app.name")}</h1>
         {user && (
-          <button class="btn ghost small" onClick={() => setAccount(true)}>
+          <button class="btn ghost small" onClick={() => openPanel({ kind: "account" })}>
             {user.username}
             <Icon name="chevronDown" size="xs" />
           </button>
         )}
       </div>
       <nav class="play-modes" aria-label={t("home.playModesAria")}>
-        <a href="/" aria-current={!local ? "page" : undefined} onClick={(event) => pickMode(event, "/")}>
+        <button type="button" aria-current={!local ? "page" : undefined} onClick={() => showHome()}>
           {t("home.onlineRooms")}
-        </a>
-        <a href="/guest" aria-current={local ? "page" : undefined} onClick={(event) => pickMode(event, "/guest")}>
+        </button>
+        <button type="button" aria-current={local ? "page" : undefined} onClick={() => showHome("local")}>
           {t("home.localBoards")}
-        </a>
+        </button>
       </nav>
       <section hidden={local} aria-label={t("home.onlineRooms")}>
         {user ? (
@@ -77,7 +71,7 @@ export function HomePage(props: {
         ) : (
           <div class="room-list" aria-label={t("home.roomListAria")}>
             {props.connection === "ready" ? (
-              <button class="btn primary block" onClick={() => navigate("/login")}>{t("home.loginToPlay")}</button>
+              <button class="btn primary block" onClick={() => openPage(routes.auth("login"))}>{t("home.loginToPlay")}</button>
             ) : (
               <RoomConnectionInfo connection={props.connection} error={props.connectionError} onRetry={props.onRetry} />
             )}
@@ -86,14 +80,14 @@ export function HomePage(props: {
       </section>
       {local && <LocalBoardsPanel />}
       <UpdateIndicator state={props.updateState} onApply={props.onUpdate} />
-      {user && account && (
+      {user && (panel?.kind === "account" || panel?.kind === "account-password" || panel?.kind === "account-recovery") && (
         <AccountSheet
+          key={panel.kind}
           user={user}
-          onClose={() => setAccount(false)}
-          onLogout={() => {
-            setAccount(false);
-            props.onLogout();
-          }}
+          view={panel.kind}
+          onClose={closePanel}
+          onLogout={props.onLogout}
+          onLoggedOut={() => replacePanelWithPage(routes.auth("login"))}
         />
       )}
     </main>
@@ -129,7 +123,7 @@ function RoomsPanel(props: { active: boolean; connection: ConnectionStatus; conn
   const [lists, setLists] = useState<Lists | null>(null);
   const [error, setError] = useState("");
   const [tab, setTab] = useState<Tab>(() => (sessionStorage.getItem("jb:tab") as Tab) || "owned");
-  const [creating, setCreating] = useState(false);
+  const { panel, closePanel, replacePanelWithPage } = useRoute();
   const request = useRef<AbortController>();
   const ready = props.connection === "ready";
   const enabled = props.active && ready;
@@ -181,7 +175,7 @@ function RoomsPanel(props: { active: boolean; connection: ConnectionStatus; conn
 
   return (
     <>
-      <button class="btn primary block" disabled={!ready} onClick={() => setCreating(true)}>
+      <button class="btn primary block" disabled={!ready} onClick={() => openPanel({ kind: "new-room" })}>
         <Icon name="plus" size="sm" />
         {t("home.createRoomBtn")}
       </button>
@@ -235,7 +229,7 @@ function RoomsPanel(props: { active: boolean; connection: ConnectionStatus; conn
               class="room-card"
               key={r.id}
               style={{ animationDelay: `${Math.min(i, 10) * 40}ms` }}
-              onClick={() => navigate(`/r/${r.id}`)}
+              onClick={() => openPage(routes.room(r.id))}
             >
               <div class="seal">{firstChar(r.name)}</div>
               <div class="meta">
@@ -261,13 +255,10 @@ function RoomsPanel(props: { active: boolean; connection: ConnectionStatus; conn
         ))}
       </details>}
 
-      {ready && creating && (
+      {props.active && ready && panel?.kind === "new-room" && (
         <CreateRoomSheet
-          onClose={() => setCreating(false)}
-          onCreated={(id) => {
-            setCreating(false);
-            navigate(`/r/${id}`);
-          }}
+          onClose={closePanel}
+          onCreated={(id) => replacePanelWithPage(routes.room(id))}
         />
       )}
     </>
@@ -291,7 +282,7 @@ function CreateRoomSheet(props: { onClose: () => void; onCreated: (id: string) =
     }
   }
   return (
-    <Sheet title={t("home.createRoomTitle")} onClose={props.onClose}>
+    <Sheet title={t("home.createRoomTitle")} onClose={props.onClose} closeDisabled={busy}>
       <form onSubmit={submit}>
         <div class="field">
           <label for="rn">{t("home.roomNameLabel")}</label>
@@ -308,7 +299,7 @@ function CreateRoomSheet(props: { onClose: () => void; onCreated: (id: string) =
         </div>
         {error && <div class="error">{error}</div>}
         <div class="sheet-actions">
-          <button type="button" class="btn" onClick={props.onClose}>
+          <button type="button" class="btn" onClick={props.onClose} disabled={busy}>
             {t("common.cancel")}
           </button>
           <button class="btn primary" disabled={busy || !name.trim()}>
@@ -320,8 +311,13 @@ function CreateRoomSheet(props: { onClose: () => void; onCreated: (id: string) =
   );
 }
 
-function AccountSheet(props: { user: Me; onClose: () => void; onLogout: () => void }) {
-  const [view, setView] = useState<"menu" | "password" | "recovery">("menu");
+function AccountSheet(props: {
+  user: Me;
+  view: "account" | "account-password" | "account-recovery";
+  onClose: () => void;
+  onLogout: () => void;
+  onLoggedOut: () => void;
+}) {
   const [oldPw, setOldPw] = useState("");
   const [newPw, setNewPw] = useState("");
   const [error, setError] = useState("");
@@ -334,7 +330,7 @@ function AccountSheet(props: { user: Me; onClose: () => void; onLogout: () => vo
     try {
       await api("/api/auth/logout", { body: {} });
       props.onLogout();
-      navigate("/login", true);
+      props.onLoggedOut();
     } catch (error) {
       setError(errMsg(error));
     } finally {
@@ -372,13 +368,13 @@ function AccountSheet(props: { user: Me; onClose: () => void; onLogout: () => vo
   }
 
   return (
-    <Sheet title={props.user.username} onClose={props.onClose}>
-      {view === "menu" && (
+    <Sheet title={props.user.username} onClose={props.onClose} closeDisabled={busy}>
+      {props.view === "account" && (
         <div style={{ display: "flex", flexDirection: "column", gap: 10 }}>
-          <button class="btn block" disabled={busy} onClick={() => { setError(""); setView("password"); }}>
+          <button class="btn block" disabled={busy} onClick={() => openPanel({ kind: "account-password" })}>
             {t("home.changePassword")}
           </button>
-          <button class="btn block" disabled={busy} onClick={() => { setError(""); setView("recovery"); }}>
+          <button class="btn block" disabled={busy} onClick={() => openPanel({ kind: "account-recovery" })}>
             {t("home.regenerateRecovery")}
           </button>
           <button class="btn danger block" disabled={busy} onClick={logout}>
@@ -387,7 +383,7 @@ function AccountSheet(props: { user: Me; onClose: () => void; onLogout: () => vo
           {error && <div class="error" role="alert">{error}</div>}
         </div>
       )}
-      {view === "password" && (
+      {props.view === "account-password" && (
         <form onSubmit={changePassword}>
           <div class="field">
             <label>{t("home.oldPasswordLabel")}</label>
@@ -413,7 +409,7 @@ function AccountSheet(props: { user: Me; onClose: () => void; onLogout: () => vo
           </div>
           {error && <div class="error">{error}</div>}
           <div class="sheet-actions">
-            <button type="button" class="btn" onClick={() => { setError(""); setView("menu"); }}>
+            <button type="button" class="btn" onClick={props.onClose} disabled={busy}>
               {t("common.back")}
             </button>
             <button class="btn primary" disabled={busy}>
@@ -422,7 +418,7 @@ function AccountSheet(props: { user: Me; onClose: () => void; onLogout: () => vo
           </div>
         </form>
       )}
-      {view === "recovery" &&
+      {props.view === "account-recovery" &&
         (code ? (
           <div>
             <p class="hint">{t("home.recoveryRegeneratedHint")}</p>
@@ -446,7 +442,7 @@ function AccountSheet(props: { user: Me; onClose: () => void; onLogout: () => vo
             </div>
             {error && <div class="error">{error}</div>}
             <div class="sheet-actions">
-              <button type="button" class="btn" onClick={() => { setError(""); setView("menu"); }}>
+              <button type="button" class="btn" onClick={props.onClose} disabled={busy}>
                 {t("common.back")}
               </button>
               <button class="btn primary" disabled={busy}>

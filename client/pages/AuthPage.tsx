@@ -2,14 +2,12 @@ import { useState } from "preact/hooks";
 import type { Me } from "../../shared/protocol";
 import { t } from "../../shared/i18n";
 import { api, errMsg } from "../api";
-import { navigate, safeNext } from "../router";
+import { openAuth, routes, showHome, type AuthMode } from "../router";
 import { toast } from "../ui/Toast";
 import { useTurnstile } from "../ui/useTurnstile";
 
-type Mode = "login" | "register" | "recover";
-
-export function AuthPage(props: { mode: Mode; onAuthed: (u: Me) => void }) {
-  const { mode } = props;
+export function AuthPage(props: { mode: AuthMode; next: string | null; onAuthed: (u: Me) => void }) {
+  const { mode, next } = props;
   const [username, setUsername] = useState("");
   const [password, setPassword] = useState("");
   const [password2, setPassword2] = useState("");
@@ -20,14 +18,6 @@ export function AuthPage(props: { mode: Mode; onAuthed: (u: Me) => void }) {
   const [saved, setSaved] = useState(false);
   const requiresTurnstile = mode !== "recover";
   const turnstile = useTurnstile(requiresTurnstile && !recovery);
-
-  const next = new URLSearchParams(location.search).get("next");
-  const go = (m: Mode) => navigate(`/${m}${next ? `?next=${encodeURIComponent(next)}` : ""}`);
-
-  const finish = (u: Me) => {
-    props.onAuthed(u);
-    navigate(safeNext(next), true);
-  };
 
   async function submit(e: Event) {
     e.preventDefault();
@@ -43,7 +33,7 @@ export function AuthPage(props: { mode: Mode; onAuthed: (u: Me) => void }) {
         const r = await api<{ user: Me }>("/api/auth/login", {
           body: { username, password, turnstileToken: turnstile.token },
         });
-        finish(r.user);
+        props.onAuthed(r.user);
       } else if (mode === "register") {
         const r = await api<{ user: Me; recoveryCode: string }>("/api/auth/register", {
           body: { username, password, turnstileToken: turnstile.token },
@@ -88,7 +78,7 @@ export function AuthPage(props: { mode: Mode; onAuthed: (u: Me) => void }) {
             <input type="checkbox" checked={saved} onChange={(e) => setSaved(e.currentTarget.checked)} />
             {t("auth.recoverySavedCheck")}
           </label>
-          <button class="btn primary block" disabled={!saved} onClick={() => finish(recovery.user)}>
+          <button class="btn primary block" disabled={!saved} onClick={() => props.onAuthed(recovery.user)}>
             {t("auth.enterGame")}
           </button>
         </div>
@@ -177,23 +167,29 @@ export function AuthPage(props: { mode: Mode; onAuthed: (u: Me) => void }) {
         <div class="auth-links">
           {mode === "login" ? (
             <>
-              <a href="#" onClick={(e) => (e.preventDefault(), go("register"))}>
+              <a href={routes.auth("register", next)} onClick={followAuthLink}>
                 {t("auth.noAccountRegister")}
               </a>
-              <a href="#" onClick={(e) => (e.preventDefault(), go("recover"))}>
+              <a href={routes.auth("recover", next)} onClick={followAuthLink}>
                 {t("auth.forgotPassword")}
               </a>
             </>
           ) : (
-            <a href="#" onClick={(e) => (e.preventDefault(), go("login"))}>
+            <a href={routes.auth("login", next)} onClick={followAuthLink}>
               {t("auth.hasAccountLogin")}
             </a>
           )}
         </div>
       </form>
-      <button class="btn block guest-entry" onClick={() => navigate("/guest")}>
+      <button class="btn block guest-entry" onClick={() => showHome("local")}>
         {t("start.guestPlay")}
       </button>
     </div>
   );
+}
+
+function followAuthLink(event: MouseEvent & { currentTarget: HTMLAnchorElement }) {
+  if (event.button !== 0 || event.ctrlKey || event.metaKey || event.shiftKey || event.altKey) return;
+  event.preventDefault();
+  openAuth(event.currentTarget.pathname + event.currentTarget.search);
 }
