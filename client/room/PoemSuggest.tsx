@@ -1,6 +1,7 @@
 // 诗句提示：根据输入框里的字列出可能想写的诗句
 import { useEffect, useRef, useState } from "preact/hooks";
 import type { PoemSuggestion } from "../../shared/protocol";
+import { t } from "../../shared/i18n";
 import { api, errMsg } from "../api";
 import { haptic } from "../ui/motion";
 import { suggestGuestPoems } from "./guest-poems";
@@ -37,7 +38,7 @@ export function SuggestToggle(props: { on: boolean; onChange: (on: boolean) => v
       type="button"
       class="sg-toggle"
       aria-pressed={props.on}
-      aria-label="诗句提示"
+      aria-label={t("board.suggestToggleAria")}
       // 不抢输入框焦点，避免键盘收起
       onPointerDown={(e) => e.preventDefault()}
       onClick={() => {
@@ -69,7 +70,7 @@ async function fetchSuggest(q: string, must: string, signal: AbortSignal): Promi
     `/api/poems/suggest?q=${encodeURIComponent(q)}&c=${encodeURIComponent(must)}`,
     { signal },
   );
-  if (!Array.isArray(items)) throw new Error("诗句提示暂时不可用");
+  if (!Array.isArray(items)) throw new Error(t("board.suggestUnavailable"));
   if (cache.size > 200) cache.delete(cache.keys().next().value!);
   cache.set(key, items);
   return items;
@@ -102,7 +103,7 @@ export function PoemSuggest(props: {
         const items = props.guest ? await suggestGuestPoems(q, must) : await fetchSuggest(q, must, ctrl.signal);
         if (!ctrl.signal.aborted) setResult({ key, items });
       } catch (error) {
-        if (!ctrl.signal.aborted) setResult({ key, items: [], error: props.guest ? "提示暂时不可用" : errMsg(error) });
+        if (!ctrl.signal.aborted) setResult({ key, items: [], error: props.guest ? t("board.suggestGuestUnavailable") : errMsg(error) });
       }
     }, 140);
     return () => {
@@ -122,7 +123,7 @@ export function PoemSuggest(props: {
   if (must) mark.add(must);
 
   return (
-    <div class={`suggest ${current ? "" : "loading"}`} role="listbox" aria-label="诗句提示">
+    <div class={`suggest ${current ? "" : "loading"}`} role="listbox" aria-label={t("board.suggestListAria")}>
       <div class="suggest-list" ref={listRef}>
         {current?.items.map((it, i) => (
           <button
@@ -146,10 +147,10 @@ export function PoemSuggest(props: {
           </button>
         ))}
         {current && !current.error && current.items.length === 0 && (
-          <div class="suggest-empty">诗词库里没有找到，自己写一句吧</div>
+          <div class="suggest-empty">{t("board.suggestEmpty")}</div>
         )}
         {current?.error && <div class="suggest-empty" role="alert">{current.error}</div>}
-        {!current && <div class="suggest-empty" role="status">查找中…</div>}
+        {!current && <div class="suggest-empty" role="status">{t("board.suggestLoading")}</div>}
       </div>
     </div>
   );

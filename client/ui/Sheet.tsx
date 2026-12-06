@@ -1,6 +1,7 @@
 import type { ComponentChildren } from "preact";
 import { useEffect, useRef, useState } from "preact/hooks";
 import { trackViewportOcclusion } from "../room/viewport";
+import { t } from "../../shared/i18n";
 
 /** 底部弹层：点击遮罩或关闭按钮时播放退场动画 */
 export function Sheet(props: {
@@ -30,7 +31,7 @@ export function Sheet(props: {
           <div class="sheet-title">
             <h2>{props.title}</h2>
             {props.titleAction && <div class="sheet-title-action">{props.titleAction}</div>}
-            <button class="icon-btn" aria-label="关闭" disabled={props.closeDisabled} onClick={close}>
+            <button class="icon-btn" aria-label={t("common.close")} disabled={props.closeDisabled} onClick={close}>
               ✕
             </button>
           </div>

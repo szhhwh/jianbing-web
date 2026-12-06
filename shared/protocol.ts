@@ -1,5 +1,6 @@
 // 房间 WebSocket 协议与共享类型。
 import * as v from "valibot";
+import { zhCN } from "./i18n";
 import type { Orientation, LineReason, Conflict } from "./rules";
 
 export interface Line {
@@ -47,7 +48,7 @@ export interface RoomBoards {
   activeBoardId: string;
 }
 
-export const FIRST_ROOM_BOARD = { id: "default", name: "棋盘 1" } as const;
+export const FIRST_ROOM_BOARD = { id: "default", name: zhCN.protocol.firstBoardName } as const;
 
 export function sortBoards(boards: BoardInfo[]): BoardInfo[] {
   return [...boards].sort((a, b) => (b.savedAt ?? b.createdAt ?? 0) - (a.savedAt ?? a.createdAt ?? 0));
@@ -143,16 +144,7 @@ export type ServerMsg =
   | { t: "closed"; reason: "deleted" | "kicked" | "not_member" }
   | { t: "pong" };
 
-export const REJECT_TEXT: Record<Exclude<RejectReason, LineReason>, string> = {
-  INVALID_TEXT: "诗句格式不正确",
-  NOT_FOUND: "诗句不存在",
-  VERSION_STALE: "该诗句刚被别人改动过",
-  FORBIDDEN: "没有权限修改这句诗",
-  LOCKED: "房间已被房主锁定",
-  RATE_LIMIT: "操作太快了，请稍候",
-  ROOM_FULL: "棋盘诗句数量已达上限",
-  BAD_STATE: "当前状态下不能这样操作",
-};
+export const REJECT_TEXT: Record<Exclude<RejectReason, LineReason>, string> = zhCN.protocol.reject;
 
 export const LIMITS = {
   maxLinesPerBoard: 5000,

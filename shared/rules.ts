@@ -25,6 +25,8 @@ export interface Cell {
 export type Grid = Map<string, Cell>;
 
 export const BOUND = 2000;
+import { t, zhCN } from "./i18n";
+
 export const MIN_LEN = 2;
 export const MAX_LEN = 20;
 
@@ -46,12 +48,7 @@ export interface PlacementResult {
   newCells: number;
 }
 
-export const REASON_TEXT: Record<LineReason, string> = {
-  CHAR: "与已有字冲突",
-  BOUNDS: "超出盘面范围",
-  DUPLICATE: "与已有诗句完全重合",
-  CONTAINED: "不能整句落在已有诗句之内",
-};
+export const REASON_TEXT: Record<LineReason, string> = zhCN.rules.conflict;
 
 export const cellKey = (x: number, y: number) => `${x},${y}`;
 
@@ -64,13 +61,13 @@ export type NormalizeResult =
 
 /** 规范化一句输入：NFC、去空白与标点、只允许汉字、按码点计长度。 */
 export function normalizeText(input: string): NormalizeResult {
-  if (typeof input !== "string") return { ok: false, error: "输入无效" };
+  if (typeof input !== "string") return { ok: false, error: t("rules.invalidInput") };
   const stripped = input.normalize("NFC").replace(PUNCT_OR_SPACE, "");
   const chars = Array.from(stripped);
-  if (chars.length === 0) return { ok: false, error: "请输入一句诗" };
-  if (!chars.every((c) => HAN.test(c))) return { ok: false, error: "只能输入汉字" };
-  if (chars.length < MIN_LEN) return { ok: false, error: `至少 ${MIN_LEN} 个字` };
-  if (chars.length > MAX_LEN) return { ok: false, error: `最多 ${MAX_LEN} 个字` };
+  if (chars.length === 0) return { ok: false, error: t("rules.emptyPoem") };
+  if (!chars.every((c) => HAN.test(c))) return { ok: false, error: t("rules.hanOnly") };
+  if (chars.length < MIN_LEN) return { ok: false, error: t("rules.minLength", { min: MIN_LEN }) };
+  if (chars.length > MAX_LEN) return { ok: false, error: t("rules.maxLength", { max: MAX_LEN }) };
   return { ok: true, text: chars.join(""), chars };
 }
 

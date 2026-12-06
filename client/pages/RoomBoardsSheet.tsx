@@ -1,5 +1,6 @@
 import { useState } from "preact/hooks";
 import { LIMITS, sortBoards, type RoomBoards } from "../../shared/protocol";
+import { t } from "../../shared/i18n";
 import { api, errMsg } from "../api";
 import { BoardDetails } from "../ui/BoardDetails";
 import { BoardManagementActions, BoardManagementSheet, type BoardManagementSelection } from "../ui/BoardManagementSheet";
@@ -47,7 +48,7 @@ export function RoomBoardsSheet(props: {
     const boardPath = `${path}/${managed.id}`;
     const active = managed.id === props.state.activeBoardId;
     const afterDelete = active
-      ? boards.length === 1 ? "房间会创建一块新的空棋盘。" : "房间成员会自动切到另一块棋盘。"
+      ? boards.length === 1 ? t("boards.afterDeleteOnlyBoard") : t("boards.afterDeleteSwitchBoard")
       : undefined;
     return (
       <BoardManagementSheet
@@ -64,10 +65,10 @@ export function RoomBoardsSheet(props: {
 
   return (
     <Sheet
-      title={creating ? "新建房间棋盘" : "房间棋盘"}
+      title={creating ? t("boards.newRoomBoardTitle") : t("boards.roomBoardsTitle")}
       titleAction={props.owner && !creating && (
         <button class="btn small" disabled={switching} onClick={() => props.onManage(!managing)}>
-          {managing ? "完成" : "管理棋盘"}
+          {managing ? t("common.done") : t("boards.manageBoards")}
         </button>
       )}
       onClose={props.onClose}
@@ -79,7 +80,7 @@ export function RoomBoardsSheet(props: {
         />
       ) : (
         <>
-          {!managing && <p class="hint">{props.owner ? "切换后，房间里的所有成员都会进入选中的棋盘。" : "房主决定房间当前游玩的棋盘。"}</p>}
+          {!managing && <p class="hint">{props.owner ? t("boards.ownerSwitchHint") : t("boards.memberSwitchHint")}</p>}
           <div class="room-list">
             {boards.map((board) => {
               const active = board.id === props.state.activeBoardId;
@@ -87,9 +88,9 @@ export function RoomBoardsSheet(props: {
                 <div class="room-card board-list-card" key={board.id}>
                   <div class="board-card-heading">
                     <BoardDetails board={board} />
-                    {active ? <span class="hint board-card-action">当前游玩</span> : props.owner && !managing && (
-                      <button class="btn small board-card-action" disabled={switching} onClick={() => void activate(board.id)} aria-label={`将${board.name}设为当前棋盘`}>
-                        设为当前
+                    {active ? <span class="hint board-card-action">{t("boards.activeBoard")}</span> : props.owner && !managing && (
+                      <button class="btn small board-card-action" disabled={switching} onClick={() => void activate(board.id)} aria-label={t("boards.setActiveBoardAria", { name: board.name })}>
+                        {t("boards.setActiveBoard")}
                       </button>
                     )}
                   </div>
@@ -100,7 +101,7 @@ export function RoomBoardsSheet(props: {
           </div>
           {error && <p class="error" role="alert">{error}</p>}
           {props.owner && !managing && props.state.boards.length < LIMITS.maxBoardsPerRoom && (
-            <button class="btn primary block room-add-board" disabled={switching} onClick={() => setCreating(true)}>＋ 新建棋盘</button>
+            <button class="btn primary block room-add-board" disabled={switching} onClick={() => setCreating(true)}>{t("boards.newBoardBtn")}</button>
           )}
         </>
       )}

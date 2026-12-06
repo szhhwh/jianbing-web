@@ -1,5 +1,6 @@
 import { useState } from "preact/hooks";
 import { LIMITS } from "../../shared/protocol";
+import { t } from "../../shared/i18n";
 import { errMsg } from "../api";
 
 export function BoardNameForm(props: {
@@ -10,13 +11,14 @@ export function BoardNameForm(props: {
   const [name, setName] = useState(props.initialName ?? "");
   const [error, setError] = useState("");
   const [busy, setBusy] = useState(false);
-  const label = props.initialName === undefined ? "创建" : "保存";
+  const label = props.initialName === undefined ? t("common.create") : t("common.save");
+  const busyLabel = props.initialName === undefined ? t("common.creating") : t("common.saving");
   const trimmed = name.normalize("NFC").trim();
 
   async function submit(event: Event) {
     event.preventDefault();
     if (Array.from(trimmed).length > LIMITS.boardNameMax) {
-      setError(`棋盘名称最多 ${LIMITS.boardNameMax} 个字`);
+      setError(t("boards.nameMaxLength", { max: LIMITS.boardNameMax }));
       return;
     }
     if (!trimmed || busy || trimmed === props.initialName) return;
@@ -35,7 +37,7 @@ export function BoardNameForm(props: {
   return (
     <form onSubmit={submit}>
       <div class="field">
-        <label for="board-name">棋盘名称</label>
+        <label for="board-name">{t("boards.nameLabel")}</label>
         <input
           class="input"
           id="board-name"
@@ -48,9 +50,9 @@ export function BoardNameForm(props: {
       </div>
       {error && <div class="error" role="alert">{error}</div>}
       <div class="sheet-actions">
-        <button type="button" class="btn" onClick={props.onClose} disabled={busy}>取消</button>
+        <button type="button" class="btn" onClick={props.onClose} disabled={busy}>{t("common.cancel")}</button>
         <button class="btn primary" disabled={busy || !trimmed || trimmed === props.initialName}>
-          {busy ? `${label}中…` : label}
+          {busy ? busyLabel : label}
         </button>
       </div>
     </form>

@@ -1,5 +1,6 @@
 import { useState } from "preact/hooks";
 import type { BoardInfo } from "../../shared/protocol";
+import { t } from "../../shared/i18n";
 import { errMsg } from "../api";
 import { BoardNameForm } from "./BoardNameForm";
 import { Sheet } from "./Sheet";
@@ -16,17 +17,17 @@ export function BoardManagementActions(props: {
     <div class="board-management-actions">
       <button
         class="btn small"
-        aria-label={`重命名 ${name}`}
+        aria-label={t("boards.renameBoardAria", { name })}
         onClick={() => props.onSelect({ id, action: "rename" })}
       >
-        重命名
+        {t("common.rename")}
       </button>
       <button
         class="btn small danger"
-        aria-label={`删除 ${name}`}
+        aria-label={t("boards.deleteBoardAria", { name })}
         onClick={() => props.onSelect({ id, action: "delete" })}
       >
-        删除
+        {t("common.delete")}
       </button>
     </div>
   );
@@ -58,23 +59,24 @@ export function BoardManagementSheet(props: {
   }
 
   if (props.action === "rename") return (
-    <Sheet title="重命名棋盘" onClose={props.onClose}>
+    <Sheet title={t("boards.renameSheetTitle")} onClose={props.onClose}>
       <BoardNameForm initialName={props.board.name} onSave={props.onRename} onClose={props.onClose} />
     </Sheet>
   );
 
   return (
-    <Sheet title="删除棋盘" closeDisabled={busy} onClose={props.onClose}>
+    <Sheet title={t("boards.deleteSheetTitle")} closeDisabled={busy} onClose={props.onClose}>
       <p>
-        将永久删除「{props.board.name}」
-        {props.board.lineCount > 0 && `及其中的 ${props.board.lineCount} 句诗`}。
+        {t("boards.deleteConfirmPrefix", { name: props.board.name })}
+        {props.board.lineCount > 0 && t("boards.deleteConfirmLines", { count: props.board.lineCount })}
+        {t("boards.deleteConfirmSuffix")}
       </p>
       {props.afterDelete && <p class="hint">{props.afterDelete}</p>}
       {error && <p class="error" role="alert">{error}</p>}
       <div class="sheet-actions">
-        <button class="btn" onClick={props.onClose} disabled={busy}>取消</button>
+        <button class="btn" onClick={props.onClose} disabled={busy}>{t("common.cancel")}</button>
         <button class="btn danger solid" onClick={() => void remove()} disabled={busy}>
-          {busy ? "删除中…" : "确认删除"}
+          {busy ? t("common.deleting") : t("common.confirmDelete")}
         </button>
       </div>
     </Sheet>

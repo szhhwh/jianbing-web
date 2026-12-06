@@ -1,5 +1,6 @@
 // 无限画布盘面：Canvas 渲染 + 相机 + 手势状态机 + 动效。
 import { axisOf, cellKey, cellsOf, isReversed, charsOf, lineBounds, step, type Orientation } from "../../shared/rules";
+import { t } from "../../shared/i18n";
 import type { Line } from "../../shared/protocol";
 import type { LineEvent, Pending, RoomStore } from "../room/store";
 import { clamp01, ease, haptic, reducedMotion } from "../ui/motion";
@@ -209,7 +210,7 @@ export class Board {
     }
     if (other && by) {
       this.labels.push({
-        text: `${this.store.memberName(by)}${next.deleted ? " 删除了" : ""}`,
+        text: `${this.store.memberName(by)}${next.deleted ? t("board.deletedBy") : ""}`,
         g: next.deleted && prev ? prev : next,
         start: now,
         color: `hsl(${hashHue(by)}, 42%, 36%)`,
@@ -544,12 +545,12 @@ export class Board {
         const line =
           lines.length === 1 ? lines[0] : (lines.find((l) => axisOf(l.o) === (Math.abs(dx) > Math.abs(dy) ? "h" : "v")) ?? lines[0]);
         if (this.store.pending) {
-          this.cb.onMessage("请先放置或取消当前的诗句");
+          this.cb.onMessage(t("board.finishPendingFirst"));
           this.mode = "done";
           return;
         }
         if (!this.store.canEditLine(line)) {
-          this.cb.onMessage("你没有权限移动这句诗");
+          this.cb.onMessage(t("board.noPermissionToMove"));
           this.mode = "done";
           return;
         }

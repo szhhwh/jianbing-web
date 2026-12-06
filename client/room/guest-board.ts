@@ -1,4 +1,5 @@
 import type { BoardInfo, Line } from "../../shared/protocol";
+import { t } from "../../shared/i18n";
 
 export const GUEST_BOARD_ID = "local:guest";
 export const FIRST_LOCAL_BOARD_ID = "guest";
@@ -17,7 +18,7 @@ type LegacyBoardInfo = Pick<BoardInfo, "id" | "name" | "createdAt">;
 export class GuestBoardChanged extends Error {}
 export class GuestBoardMissing extends Error {
   constructor() {
-    super("这块本地棋盘已被删除。");
+    super(t("board.guestBoardMissing"));
   }
 }
 
@@ -37,7 +38,7 @@ async function openBoard(): Promise<IDBDatabase> {
         oldBoard.onsuccess = () => {
           catalog.add({
             id: FIRST_LOCAL_BOARD_ID,
-            name: "棋盘 1",
+            name: t("protocol.firstBoardName"),
             createdAt: event.oldVersion === 0 ? Date.now() : null,
             savedAt: null,
             lineCount: (oldBoard.result as GuestBoard | undefined)?.lines.length ?? 0,

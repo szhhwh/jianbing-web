@@ -1,4 +1,5 @@
 import type { PoemSuggestion } from "../../shared/protocol";
+import { t } from "../../shared/i18n";
 import poemUrl from "../../data/poems.json?url&no-inline";
 
 type Poem = [title: string, author: string, dynasty: string, collection: string, lines: string[]];
@@ -7,7 +8,7 @@ let corpus: Promise<{ poems: Poem[] }> | undefined;
 export async function suggestGuestPoems(q: string, must: string): Promise<PoemSuggestion[]> {
   corpus ??= fetch(poemUrl, { credentials: "omit" })
     .then((response) => {
-      if (!response.ok) throw new Error("无法读取本地诗词库");
+      if (!response.ok) throw new Error(t("board.guestPoemsLoadError"));
       return response.json() as Promise<{ poems: Poem[] }>;
     })
     .catch((error) => {

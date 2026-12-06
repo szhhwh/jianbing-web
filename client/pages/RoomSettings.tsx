@@ -1,5 +1,6 @@
 import { useState } from "preact/hooks";
 import { LIMITS } from "../../shared/protocol";
+import { t } from "../../shared/i18n";
 import { api, errMsg } from "../api";
 import type { RoomStore } from "../room/store";
 import { navigate } from "../router";
@@ -35,15 +36,15 @@ export function RoomSettingsSheet(props: { store: RoomStore; onClose: () => void
   async function copy() {
     try {
       await navigator.clipboard.writeText(link);
-      toast("邀请链接已复制");
+      toast(t("roomSettings.inviteCopied"));
     } catch {
-      toast("复制失败，请长按链接手动复制", "error");
+      toast(t("roomSettings.copyFailedManual"), "error");
     }
   }
 
   async function share() {
     try {
-      await navigator.share({ title: `一起来摊煎饼：${room.name}`, url: link });
+      await navigator.share({ title: t("roomSettings.shareTitle", { name: room.name }), url: link });
     } catch {
       // 用户取消
     }
@@ -54,10 +55,10 @@ export function RoomSettingsSheet(props: { store: RoomStore; onClose: () => void
   );
 
   return (
-    <Sheet title="房间" onClose={props.onClose}>
+    <Sheet title={t("roomSettings.title")} onClose={props.onClose}>
       {isOwner ? (
         <div class="field">
-          <label>房间名</label>
+          <label>{t("roomSettings.roomNameLabel")}</label>
           <div class="invite-box">
             <input
               class="input"
@@ -68,9 +69,9 @@ export function RoomSettingsSheet(props: { store: RoomStore; onClose: () => void
             <button
               class="btn"
               disabled={busy || !name.trim() || name.trim() === room.name}
-              onClick={() => patch({ name }, "已改名")}
+              onClick={() => patch({ name }, t("roomSettings.renamed"))}
             >
-              保存
+              {t("common.save")}
             </button>
           </div>
         </div>
@@ -78,37 +79,37 @@ export function RoomSettingsSheet(props: { store: RoomStore; onClose: () => void
         <div style={{ fontFamily: "var(--kai)", fontSize: 22, marginBottom: 8 }}>{room.name}</div>
       )}
 
-      <div class="section-title">邀请朋友</div>
+      <div class="section-title">{t("roomSettings.inviteFriends")}</div>
       <div class="invite-box">
         <input class="input" value={link} readOnly onFocus={(e) => e.currentTarget.select()} />
         <button class="btn" onClick={copy}>
-          复制
+          {t("common.copy")}
         </button>
       </div>
       <div style={{ display: "flex", gap: 8, marginTop: 8 }}>
         {"share" in navigator && (
           <button class="btn small" onClick={share}>
-            分享…
+            {t("roomSettings.shareBtn")}
           </button>
         )}
         {isOwner && (
           <button
             class="btn small"
             disabled={busy}
-            onClick={() => call(() => api(`/api/rooms/${room.id}/invite/reset`, { body: {} }), "旧链接已失效")}
+            onClick={() => call(() => api(`/api/rooms/${room.id}/invite/reset`, { body: {} }), t("roomSettings.inviteReset"))}
           >
-            重置链接
+            {t("roomSettings.resetInviteBtn")}
           </button>
         )}
       </div>
 
       {isOwner && (
         <>
-          <div class="section-title">权限</div>
+          <div class="section-title">{t("roomSettings.permissions")}</div>
           <div class="switch-row">
             <div>
-              <div>锁定房间</div>
-              <div class="d">锁定后只有房主可以放置和修改诗句</div>
+              <div>{t("roomSettings.lockRoom")}</div>
+              <div class="d">{t("roomSettings.lockRoomDesc")}</div>
             </div>
             <button
               class={`switch ${room.locked ? "on" : ""}`}
@@ -119,8 +120,8 @@ export function RoomSettingsSheet(props: { store: RoomStore; onClose: () => void
           </div>
           <div class="switch-row">
             <div>
-              <div>允许成员修改他人诗句</div>
-              <div class="d">关闭时，成员只能移动和删除自己的诗句</div>
+              <div>{t("roomSettings.allowEditOthers")}</div>
+              <div class="d">{t("roomSettings.allowEditOthersDesc")}</div>
             </div>
             <button
               class={`switch ${room.allowEditOthers ? "on" : ""}`}
@@ -133,43 +134,42 @@ export function RoomSettingsSheet(props: { store: RoomStore; onClose: () => void
       )}
 
       <div class="section-title">
-        成员 {members.length}/{LIMITS.maxMembersPerRoom}
+        {t("roomSettings.membersTitle", { count: members.length, max: LIMITS.maxMembersPerRoom })}
       </div>
       {members.map((m) => (
         <div class="member" key={m.userId}>
           <span class={`dot ${store.online.has(m.userId) ? "" : "off"}`} />
           <span class="n">
             {m.username}
-            {m.userId === store.me?.userId ? "（我）" : ""}
+            {m.userId === store.me?.userId ? t("roomSettings.meSuffix") : ""}
           </span>
-          {m.role === "owner" && <span class="badge owner">房主</span>}
+          {m.role === "owner" && <span class="badge owner">{t("roomSettings.ownerBadge")}</span>}
           {isOwner && m.role !== "owner" && (
             <button
               class="btn small danger"
               disabled={busy}
               onClick={() => {
-                if (confirm(`确定把 ${m.username} 移出房间？`))
-                  call(() => api(`/api/rooms/${room.id}/kick`, { body: { userId: m.userId } }), "已移出");
+                if (confirm(t("roomSettings.kickConfirm", { name: m.username })))
+                  call(() => api(`/api/rooms/${room.id}/kick`, { body: { userId: m.userId } }), t("roomSettings.kicked"));
               }}
             >
-              移出
+              {t("roomSettings.kickBtn")}
             </button>
           )}
         </div>
       ))}
 
-      <div class="section-title">危险操作</div>
+      <div class="section-title">{t("roomSettings.dangerZone")}</div>
       {isOwner ? (
         confirmDelete ? (
           <div>
             <p class="hint">
-              删除后所有成员将无法进入。房间会在“最近删除”中保留 {LIMITS.purgeDays} 天，期间可以恢复，之后彻底清除。
-              请输入房间名「{room.name}」确认：
+              {t("roomSettings.deleteRoomHint", { days: LIMITS.purgeDays, name: room.name })}
             </p>
             <input class="input" value={confirmName} onInput={(e) => setConfirmName(e.currentTarget.value)} />
             <div class="sheet-actions">
               <button class="btn" onClick={() => setConfirmDelete(false)}>
-                取消
+                {t("common.cancel")}
               </button>
               <button
                 class="btn danger solid"
@@ -179,16 +179,16 @@ export function RoomSettingsSheet(props: { store: RoomStore; onClose: () => void
                     const result = await api(`/api/rooms/${room.id}`, { method: "DELETE", body: { confirmName: confirmName.trim() } });
                     navigate("/", true);
                     return result;
-                  }, "房间已删除，可在“最近删除”中恢复")
+                  }, t("roomSettings.roomDeleted"))
                 }
               >
-                删除房间
+                {t("roomSettings.deleteRoomBtn")}
               </button>
             </div>
           </div>
         ) : (
           <button class="btn danger block" onClick={() => setConfirmDelete(true)}>
-            删除房间
+            {t("roomSettings.deleteRoomBtn")}
           </button>
         )
       ) : (
@@ -196,15 +196,15 @@ export function RoomSettingsSheet(props: { store: RoomStore; onClose: () => void
           class="btn danger block"
           disabled={busy}
           onClick={() => {
-            if (confirm("确定退出该房间？退出后需要重新通过邀请链接加入。"))
+            if (confirm(t("roomSettings.leaveConfirm")))
               call(async () => {
                 const result = await api(`/api/rooms/${room.id}/leave`, { body: {} });
                 navigate("/", true);
                 return result;
-              }, "已退出房间");
+              }, t("roomSettings.leftRoom"));
           }}
         >
-          退出房间
+          {t("roomSettings.leaveRoomBtn")}
         </button>
       )}
     </Sheet>

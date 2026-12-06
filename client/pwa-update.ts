@@ -1,4 +1,5 @@
 import { useEffect, useRef, useState } from "preact/hooks";
+import { t } from "../shared/i18n";
 
 export type PwaUpdateState = "idle" | "available" | "downloading" | "ready" | "applying" | "failed";
 
@@ -145,7 +146,7 @@ export function usePwaUpdate() {
       refreshState();
       checkForUpdate();
     }).catch((error) => {
-      console.warn("无法缓存离线游戏", error);
+      console.warn(t("update.offlineCacheWarning"), error);
     });
 
     return () => {

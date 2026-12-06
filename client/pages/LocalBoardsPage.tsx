@@ -1,5 +1,6 @@
 import { useEffect, useState } from "preact/hooks";
 import { sortBoards, type BoardInfo } from "../../shared/protocol";
+import { t } from "../../shared/i18n";
 import {
   createGuestBoard, deleteGuestBoard, GUEST_BOARD_ID, GuestBoardMissing, listGuestBoards, renameGuestBoard,
 } from "../room/guest-board";
@@ -45,7 +46,7 @@ export function LocalBoardsPanel() {
       const board = await createGuestBoard(name);
       open(board.id);
     } catch {
-      throw new Error("无法保存棋盘，请检查浏览器是否允许保存网站数据。");
+      throw new Error(t("boards.localSaveError"));
     }
   }
 
@@ -55,7 +56,7 @@ export function LocalBoardsPanel() {
       setBoards((current) => current && sortBoards(current.map((board) => board.id === id ? renamed : board)));
     } catch (error) {
       if (error instanceof GuestBoardMissing) throw error;
-      throw new Error("无法保存棋盘名称，请稍后重试。");
+      throw new Error(t("boards.localRenameError"));
     }
   }
 
@@ -63,7 +64,7 @@ export function LocalBoardsPanel() {
     try {
       await deleteGuestBoard(id);
     } catch {
-      throw new Error("无法删除棋盘，请稍后重试。");
+      throw new Error(t("boards.localDeleteError"));
     }
     clearBoardCache(GUEST_BOARD_ID, id);
     setBoards((current) => current && current.filter((board) => board.id !== id));
@@ -73,18 +74,18 @@ export function LocalBoardsPanel() {
     <>
       <div class="local-board-tools">
         {managing ? (
-          <h2>本地棋盘</h2>
+          <h2>{t("boards.localTitle")}</h2>
         ) : (
-          <button class="btn primary" disabled={failed} onClick={() => setCreating(true)}>＋ 新建棋盘</button>
+          <button class="btn primary" disabled={failed} onClick={() => setCreating(true)}>{t("boards.newBoardBtn")}</button>
         )}
         <button class="btn" disabled={!managing && (failed || !boards?.length)} onClick={() => setManaging(!managing)}>
-          {managing ? "完成" : "管理棋盘"}
+          {managing ? t("common.done") : t("boards.manageBoards")}
         </button>
       </div>
-      <p class="hint">棋盘和进度只保存在此浏览器。</p>
-      {failed && <p class="error" role="alert">无法读取本地棋盘，请检查浏览器是否允许保存网站数据。</p>}
-      {!boards && !failed && <p class="hint" role="status">正在读取本地棋盘…</p>}
-      {boards?.length === 0 && <div class="empty">还没有本地棋盘。</div>}
+      <p class="hint">{t("boards.localHint")}</p>
+      {failed && <p class="error" role="alert">{t("boards.localReadError")}</p>}
+      {!boards && !failed && <p class="hint" role="status">{t("boards.localLoading")}</p>}
+      {boards?.length === 0 && <div class="empty">{t("boards.localEmpty")}</div>}
       <div class="room-list">
         {boards?.map((board) => managing ? (
           <div class="room-card board-list-card" key={board.id}>
@@ -99,7 +100,7 @@ export function LocalBoardsPanel() {
         ))}
       </div>
       {creating && (
-        <Sheet title="新建本地棋盘" onClose={() => setCreating(false)}>
+        <Sheet title={t("boards.newLocalBoardTitle")} onClose={() => setCreating(false)}>
           <BoardNameForm onSave={create} onClose={() => setCreating(false)} />
         </Sheet>
       )}

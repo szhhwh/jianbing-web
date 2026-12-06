@@ -1,4 +1,5 @@
 import { useEffect, useRef, useState } from "preact/hooks";
+import { t } from "../../shared/i18n";
 import { api, errMsg } from "../api";
 
 interface TurnstileApi {
@@ -35,7 +36,7 @@ function loadTurnstile() {
       stopListening();
       script.remove();
       scriptLoad = undefined;
-      reject(new Error("验证码加载失败，请检查网络后重试"));
+      reject(new Error(t("turnstile.loadFailed")));
     };
     const timeout = setTimeout(fail, 12_000);
     script.onerror = fail;
@@ -98,10 +99,10 @@ export function useTurnstile(enabled: boolean) {
             },
             "expired-callback": () => { if (!signal.aborted) setToken(""); },
             "error-callback": () => {
-              fail("人机验证失败，请重试");
+              fail(t("turnstile.failed"));
               return true;
             },
-            "timeout-callback": () => fail("人机验证超时，请重试"),
+            "timeout-callback": () => fail(t("turnstile.timeout")),
           });
           widget.current = { api: turnstile, id };
         }

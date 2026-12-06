@@ -1,4 +1,5 @@
 // 房间客户端状态：与 RoomDO 同步、待定诗句、待确认操作队列、撤销/重做。
+import { t } from "../../shared/i18n";
 import {
   addToGrid,
   axisOf,
@@ -381,7 +382,7 @@ export class RoomStore {
       if (this.disposed) return;
       if (!board) {
         this.forgetRemovedBoard();
-        this.storageError = "找不到这块本地棋盘。";
+        this.storageError = t("store.guestBoardNotFound");
         this.status = "storage-error";
         this.emit();
         return;
@@ -389,7 +390,7 @@ export class RoomStore {
       this.guestBoardName = board.name;
       const userId = GUEST_BOARD_ID;
       this.me = { userId, role: "owner" };
-      this.members = [{ userId, username: "游客", role: "owner", joinedAt: 0 }];
+      this.members = [{ userId, username: t("store.guestUsername"), role: "owner", joinedAt: 0 }];
       this.lines = new Map(board.lines.map((line) => [line.id, line]));
       this.grid = buildGrid(this.lines.values());
       this.seq = board.seq;
@@ -413,7 +414,7 @@ export class RoomStore {
       this.onFirstSync();
     } catch {
       if (this.disposed) return;
-      this.storageError = "无法读取本地棋盘，请检查浏览器是否允许保存网站数据。";
+      this.storageError = t("store.localReadError");
       this.status = "storage-error";
       this.emit();
     }
@@ -438,7 +439,7 @@ export class RoomStore {
       line = { id: opId, text, o, x, y, authorId: GUEST_BOARD_ID, version: 1, createdAt: now, updatedAt: now, deleted: false };
     } else {
       const current = op.kind === "restore" ? this.guestDeleted.get(op.lineId) : this.lines.get(op.lineId);
-      if (!current || current.version !== op.baseVersion) return reject("这句诗已被改动，请重新选择");
+      if (!current || current.version !== op.baseVersion) return reject(t("store.lineModifiedReselect"));
       line = { ...current, version: current.version + 1, updatedAt: now, deleted: op.kind === "delete" };
       if (op.kind === "move") {
         const { o, x, y, text = current.text } = op;
@@ -465,11 +466,11 @@ export class RoomStore {
         return reject(error.message);
       }
       if (error instanceof GuestBoardChanged) {
-        this.storageError = "本地棋盘已在其他页面更新，请重新读取后继续。";
+        this.storageError = t("store.boardUpdatedElsewhere");
         this.status = "storage-error";
-        return reject("棋盘已更新，这次操作未保存");
+        return reject(t("store.boardUpdatedNotSaved"));
       }
-      return reject("无法保存操作，请检查浏览器存储空间后重试");
+      return reject(t("store.saveFailedCheckStorage"));
     }
     if (this.disposed) return false;
     if (line.deleted) this.guestDeleted.set(line.id, line);
@@ -524,7 +525,7 @@ export class RoomStore {
     const p = this.pending;
     if (p?.sourceId === line.id && p.status === "edit" && line.version !== p.sourceVersion) {
       this.pending = null;
-      this.onToast("你拿起的诗句被别人改动了", "error");
+      this.onToast(t("store.heldLineModified"), "error");
     }
   }
 
@@ -578,7 +579,7 @@ export class RoomStore {
         this.online = new Set(msg.online);
         if (this.synced) {
           for (const id of this.online) {
-            if (!before.has(id) && id !== this.me?.userId) this.onToast(`${this.memberName(id)} 进入了房间`);
+            if (!before.has(id) && id !== this.me?.userId) this.onToast(t("store.memberJoined", { name: this.memberName(id) }));
           }
         }
         for (const id of this.presences.keys()) if (!this.online.has(id)) this.presences.delete(id);
@@ -661,7 +662,7 @@ export class RoomStore {
     this.shakeAt = performance.now();
     haptic("error");
     if (sub?.tag.kind === "undo" || sub?.tag.kind === "redo") {
-      this.onToast(`无法${sub.tag.kind === "undo" ? "撤销" : "重做"}：${message}`, "error");
+      this.onToast(t("store.cannotUndoRedo", { action: sub.tag.kind === "undo" ? t("store.undoAction") : t("store.redoAction"), message }), "error");
     } else {
       this.onToast(message, "error");
     }
@@ -811,7 +812,7 @@ export class RoomStore {
     const p = this.pending;
     if (!p || p.status !== "edit" || (this.guest && this.busy)) return;
     if (!this.connected) {
-      this.onToast("正在重新连接，请稍候再放置", "error");
+      this.onToast(t("store.reconnectingWaitPlace"), "error");
       return;
     }
     const check = checkPlacement(p, this.grid, p.sourceId);
@@ -855,7 +856,7 @@ export class RoomStore {
 
   deleteLine(line: Line) {
     if (!this.connected) {
-      this.onToast("正在重新连接，请稍候", "error");
+      this.onToast(t("store.reconnectingWait"), "error");
       return false;
     }
     if (this.guest && this.busy) return false;
@@ -882,7 +883,7 @@ export class RoomStore {
     // 校验：该句仍处于我上次操作后的状态
     const consistent = e.after.deleted ? !cur : cur && curVersion === e.after.version;
     if (!consistent) {
-      this.onToast("无法撤销：该诗句已被他人改动", "error");
+      this.onToast(t("store.cannotUndoModified"), "error");
       this.emit();
       return;
     }
@@ -912,7 +913,7 @@ export class RoomStore {
     const cur = this.lines.get(e.lineId);
     const consistent = base.deleted ? !cur : cur && cur.version === base.version;
     if (!consistent) {
-      this.onToast("无法重做：该诗句已被他人改动", "error");
+      this.onToast(t("store.cannotRedoModified"), "error");
       this.emit();
       return;
     }
@@ -956,7 +957,7 @@ export class RoomStore {
   }
 
   memberName(userId: string) {
-    return this.members.find((m) => m.userId === userId)?.username ?? "已离开的成员";
+    return this.members.find((m) => m.userId === userId)?.username ?? t("store.departedMember");
   }
 
   indexInLine(line: Line, x: number, y: number) {

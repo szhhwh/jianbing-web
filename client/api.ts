@@ -1,3 +1,5 @@
+import { t } from "../shared/i18n";
+
 export class ApiError extends Error {
   constructor(
     public status: number,
@@ -23,7 +25,7 @@ export async function api<T = any>(
       cache: opts.cache,
     });
   } catch {
-    throw new ApiError(0, "网络连接失败，请检查网络");
+    throw new ApiError(0, t("api.networkError"));
   }
   let data: any;
   try {
@@ -31,8 +33,8 @@ export async function api<T = any>(
   } catch {
     // 非 JSON 响应
   }
-  if (!res.ok) throw new ApiError(res.status, data?.error ?? `请求失败（${res.status}）`);
-  if (data === undefined) throw new ApiError(res.status, "服务器响应异常，请稍后再试");
+  if (!res.ok) throw new ApiError(res.status, data?.error ?? t("api.requestFailed", { status: res.status }));
+  if (data === undefined) throw new ApiError(res.status, t("api.invalidResponse"));
   return data as T;
 }
 

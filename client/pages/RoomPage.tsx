@@ -1,6 +1,7 @@
 import { flushSync } from "preact/compat";
 import { useEffect, useReducer, useRef, useState } from "preact/hooks";
 import type { Line, RoomBoards } from "../../shared/protocol";
+import { t, zhCN } from "../../shared/i18n";
 import { axisOf, flipped, normalizeText, rotated, step, type Orientation } from "../../shared/rules";
 import { api, ApiError, errMsg } from "../api";
 import { Board, type CellInfo } from "../board/Board";
@@ -74,9 +75,9 @@ export function RoomPage(props: { roomId: string; inviteCode: string | null }) {
     return (
       <div class="center-fill">
         <div class="loader">
-          <span>摊</span>
-          <span>煎</span>
-          <span>饼</span>
+          {zhCN.app.loaderChars.map((ch) => (
+            <span key={ch}>{ch}</span>
+          ))}
         </div>
       </div>
     );
@@ -86,7 +87,7 @@ export function RoomPage(props: { roomId: string; inviteCode: string | null }) {
         <div class="card join-card">
           <p style={{ fontFamily: "var(--kai)", fontSize: 20 }}>{phase.msg}</p>
           <button class="btn primary" onClick={() => navigate("/")}>
-            返回首页
+            {t("room.backHome")}
           </button>
         </div>
       </div>
@@ -94,19 +95,19 @@ export function RoomPage(props: { roomId: string; inviteCode: string | null }) {
   if (phase.k === "join")
     return (
       <div class="page">
-        <div class="brand">诗词摊煎饼</div>
+        <div class="brand">{t("app.name")}</div>
         <div class="card join-card">
-          <div class="hint">{phase.ownerName} 邀请你加入</div>
+          <div class="hint">{t("room.invitedYou", { name: phase.ownerName })}</div>
           <div class="room-name">「{phase.name}」</div>
           <div class="hint" style={{ marginBottom: 18 }}>
-            已有 {phase.memberCount} 人
+            {t("room.memberCount", { count: phase.memberCount })}
           </div>
           <div class="sheet-actions">
             <button class="btn" onClick={() => navigate("/")}>
-              暂不加入
+              {t("room.declineJoin")}
             </button>
             <button class="btn primary" disabled={busy} onClick={join}>
-              {busy ? "加入中…" : "加入房间"}
+              {busy ? t("room.joining") : t("room.joinRoom")}
             </button>
           </div>
         </div>
@@ -204,7 +205,7 @@ function RoomView(props: {
       try {
         if (localStorage.getItem(TIP_KEY)) return;
         localStorage.setItem(TIP_KEY, "1");
-        setTimeout(() => toast("轻点盘面上的诗句，可以移动、改字或删除"), 700);
+        setTimeout(() => toast(t("room.tapLineTip")), 700);
       } catch {
         // 无法保存提示状态时跳过。
       }
@@ -262,27 +263,27 @@ function RoomView(props: {
 
   useEffect(() => positionBars());
 
-  function openComposer(t: Target | null) {
+  function openComposer(nextTarget: Target | null) {
     if (!store.canPlace) {
-      toast("房间已被房主锁定", "error");
+      toast(t("room.roomLocked"), "error");
       return;
     }
     // iOS 需要在触发输入的同一次用户手势中聚焦，才能唤起键盘。
     flushSync(() => {
-      setHideSuggestFor(t?.kind === "edit" ? t.original : "");
-      if (t?.kind === "edit") {
-        setText(t.original);
+      setHideSuggestFor(nextTarget?.kind === "edit" ? nextTarget.original : "");
+      if (nextTarget?.kind === "edit") {
+        setText(nextTarget.original);
       } else if (targetRef.current?.kind === "edit") {
         setText(store.getDraft());
       }
-      setTarget(t);
+      setTarget(nextTarget);
       setInputErr("");
       setComposerOpen(true);
       store.clearSelection();
     });
     inputRef.current?.focus({ preventScroll: true });
-    if (t?.kind === "edit") inputRef.current?.select();
-    if (t && t.kind !== "edit") boardRef.current?.focusCell(t.x, t.y);
+    if (nextTarget?.kind === "edit") inputRef.current?.select();
+    if (nextTarget && nextTarget.kind !== "edit") boardRef.current?.focusCell(nextTarget.x, nextTarget.y);
   }
 
   function closeComposer() {
@@ -314,7 +315,7 @@ function RoomView(props: {
 
   function handleLongPress(info: CellInfo) {
     if (info.lines.length === 0) {
-      if (store.pending) return toast("请先放置或取消当前的诗句", "error");
+      if (store.pending) return toast(t("room.finishPendingFirst"), "error");
       openComposer({ kind: "cell", x: info.x, y: info.y });
       return;
     }
@@ -332,15 +333,15 @@ function RoomView(props: {
     if (target?.kind === "edit") {
       const line = store.lines.get(target.lineId);
       if (!line) {
-        setInputErr("这句诗已不存在");
+        setInputErr(t("room.lineNotFound"));
         return;
       }
       if (norm.text === line.text) {
-        setInputErr("文字没有变化");
+        setInputErr(t("room.textUnchanged"));
         return;
       }
       if (store.pending) {
-        setInputErr("请先放置或取消当前的诗句");
+        setInputErr(t("room.finishPendingFirst"));
         return;
       }
       store.pickUp(line, target.grab, { text: norm.text });
@@ -349,14 +350,14 @@ function RoomView(props: {
       return;
     }
     if (store.pending) {
-      setInputErr("请先放置或取消当前的诗句");
+      setInputErr(t("room.finishPendingFirst"));
       return;
     }
     const n = norm.chars.length;
     if (target?.kind === "align") {
       const indices = norm.chars.flatMap((c, i) => (c === target.ch ? [i] : []));
       if (indices.length === 0) {
-        setInputErr(`句中没有「${target.ch}」字`);
+        setInputErr(t("room.missingAlignChar", { ch: target.ch }));
         haptic("error");
         return;
       }
@@ -402,12 +403,12 @@ function RoomView(props: {
 
   async function deleteLine(line: Line) {
     if (!(await store.deleteLine(line))) return;
-    toast(`已删除「${line.text}」`, "info", {
-      label: "撤销",
+    toast(t("room.deletedLineToast", { text: line.text }), "info", {
+      label: t("room.undo"),
       run: () => {
         const top = store.undoStack[store.undoStack.length - 1];
         if (top?.lineId === line.id && top.kind === "delete") store.undo();
-        else toast("正在删除，请稍候再撤销");
+        else toast(t("room.deletingWaitUndo"));
       },
     });
   }
@@ -431,13 +432,13 @@ function RoomView(props: {
       <canvas ref={canvasRef} class="board-canvas" />
 
       <div class="topbar" ref={topRef}>
-        <button class="icon-btn" aria-label="返回" onClick={() => navigate(store.guest ? "/guest" : "/")}>
+        <button class="icon-btn" aria-label={t("common.back")} onClick={() => navigate(store.guest ? "/guest" : "/")}>
           ←
         </button>
         {store.guest ? (
           <div class="room-title">
             <div class="t">{store.guestBoardName}</div>
-            <div class="s">仅此浏览器保存 · {store.lines.size} 句</div>
+            <div class="s">{t("room.guestSubtitle", { count: store.lines.size })}</div>
           </div>
         ) : (
           <button class="room-title" onClick={() => props.online?.onPanel("list")} aria-haspopup="dialog">
@@ -449,22 +450,22 @@ function RoomView(props: {
                   <span key={`on-${onlineCount}`} class="bump">
                     {onlineCount}
                   </span>
-                  人 ·
+                  {t("room.onlineMembersSuffix")}
                   <span key={`n-${store.lines.size}`} class="bump">
                     {store.lines.size}
                   </span>
-                  句
+                  {t("room.onlineLinesSuffix")}
                 </>
               ) : (
-                "连接中"
+                t("room.connectingStatus")
               )}
-              {room?.locked ? " · 已锁定" : ""}
+              {room?.locked ? t("room.lockedBadge") : ""}
             </div>
           </button>
         )}
         <button
           class="icon-btn spin-ccw"
-          aria-label="撤销"
+          aria-label={t("room.undo")}
           disabled={!store.undoStack.length || !store.connected || store.busy}
           onClick={() => store.undo()}
         >
@@ -472,16 +473,16 @@ function RoomView(props: {
         </button>
         <button
           class="icon-btn spin-cw"
-          aria-label="重做"
+          aria-label={t("room.redo")}
           disabled={!store.redoStack.length || !store.connected || store.busy}
           onClick={() => store.redo()}
         >
           ↷
         </button>
-        <button class="icon-btn" aria-label="全览" onClick={() => boardRef.current?.fitAll()}>
+        <button class="icon-btn" aria-label={t("room.fitAll")} onClick={() => boardRef.current?.fitAll()}>
           ⤢
         </button>
-        <button class="icon-btn" aria-label="更多" aria-haspopup="dialog" onClick={() => {
+        <button class="icon-btn" aria-label={t("room.more")} aria-haspopup="dialog" onClick={() => {
           if (composerOpen) closeComposer();
           setMoreOpen(true);
         }}>
@@ -491,18 +492,18 @@ function RoomView(props: {
 
       {store.synced && store.lines.size === 0 && !p && (
         <div class="empty-hint">
-          <div class="big">盘面还是空的</div>
-          点下方「写一句诗」开始摊煎饼
+          <div class="big">{t("room.emptyTitle")}</div>
+          {t("room.emptyHint")}
           <br />
-          <span>也可以长按空白处，从那一格写起</span>
+          <span>{t("room.emptySubHint")}</span>
         </div>
       )}
 
       <div class="zoom-ctrl">
-        <button aria-label="放大" onClick={() => boardRef.current?.zoomBy(1.35, undefined, undefined, true)}>
+        <button aria-label={t("room.zoomIn")} onClick={() => boardRef.current?.zoomBy(1.35, undefined, undefined, true)}>
           ＋
         </button>
-        <button aria-label="缩小" onClick={() => boardRef.current?.zoomBy(1 / 1.35, undefined, undefined, true)}>
+        <button aria-label={t("room.zoomOut")} onClick={() => boardRef.current?.zoomBy(1 / 1.35, undefined, undefined, true)}>
           －
         </button>
       </div>
@@ -512,23 +513,23 @@ function RoomView(props: {
           <div class="bar-inner pending-bar" key={`${p.text}|${p.sourceId ?? ""}`}>
             {p.status === "submit" ? (
               <button disabled>
-                <span class="spinner light" /> 落子中
+                <span class="spinner light" /> {t("room.placing")}
               </button>
             ) : (
               <>
-                <button aria-label="取消" onClick={cancelPending}>
+                <button aria-label={t("common.cancel")} onClick={cancelPending}>
                   ✕
                 </button>
                 <OrientSeg o={p.o} dark onPick={(a) => store.orientPending(a)} />
                 {p.align && p.align.indices.length > 1 && (
-                  <button onClick={() => store.cycleAlign()}>换一个「{p.align.ch}」</button>
+                  <button onClick={() => store.cycleAlign()}>{t("room.cycleAlign", { ch: p.align.ch })}</button>
                 )}
                 <button
                   key={check?.ok ? "ok" : "bad"}
                   class={`go ${check && !check.ok ? "bad" : "ready"}`}
                   onClick={() => store.commitPending()}
                 >
-                  {check && !check.ok ? reasonText(check.reason!) : p.sourceId ? "✓ 放这里" : "✓ 落子"}
+                  {check && !check.ok ? reasonText(check.reason!) : p.sourceId ? t("room.placeHere") : t("room.placeLine")}
                 </button>
               </>
             )}
@@ -553,7 +554,7 @@ function RoomView(props: {
                       store.pickUp(selLine, store.indexInLine(selLine, store.selected!.x, store.selected!.y));
                     }}
                   >
-                    <i>✥</i>移动
+                    <i>✥</i>{t("room.move")}
                   </button>
                   <button
                     onClick={() =>
@@ -562,7 +563,7 @@ function RoomView(props: {
                       })
                     }
                   >
-                    <i>↻</i>{axisOf(selLine.o) === "h" ? "改竖排" : "改横排"}
+                    <i>↻</i>{axisOf(selLine.o) === "h" ? t("room.rotateToV") : t("room.rotateToH")}
                   </button>
                   <button
                     onClick={() =>
@@ -574,10 +575,10 @@ function RoomView(props: {
                       })
                     }
                   >
-                    <i>✎</i>改字
+                    <i>✎</i>{t("room.editText")}
                   </button>
                   <button class="danger" onClick={() => deleteLine(selLine)}>
-                    <i>✕</i>删除
+                    <i>✕</i>{t("common.delete")}
                   </button>
                 </>
               )}
@@ -591,13 +592,13 @@ function RoomView(props: {
                     openComposer({ kind: "align", x: store.selected!.x, y: store.selected!.y, ch: selCh, o });
                   }}
                 >
-                  <i>{selCh}</i>接字
+                  <i>{selCh}</i>{t("room.alignChar")}
                 </button>
               )}
             </div>
             {!store.canEditLine(selLine) && (
               <div class="sel-note">
-                {room?.locked && store.me?.role !== "owner" ? "房间已锁定" : "只有作者和房主可以修改这句"}
+                {room?.locked && store.me?.role !== "owner" ? t("room.lockedNote") : t("room.onlyOwnerOrAuthorNote")}
               </div>
             )}
           </div>
@@ -610,12 +611,12 @@ function RoomView(props: {
             {target && (
               <div class="composer-target">
                 {target.kind === "cell"
-                  ? "从长按的格子开始写"
+                  ? t("room.targetCell")
                   : target.kind === "align"
-                    ? `接「${target.ch}」字：句中须含有此字`
-                    : `改字：「${target.original}」，位置不变`}
+                    ? t("room.targetAlign", { ch: target.ch })
+                    : t("room.targetEdit", { original: target.original })}
                 {target.kind !== "edit" && (
-                  <button onPointerDown={(e) => e.preventDefault()} onClick={() => setTarget(null)} aria-label="清除位置">
+                  <button onPointerDown={(e) => e.preventDefault()} onClick={() => setTarget(null)} aria-label={t("room.clearTarget")}>
                     ✕
                   </button>
                 )}
@@ -645,7 +646,7 @@ function RoomView(props: {
                   value={text}
                   enterKeyHint="done"
                   autocomplete="off"
-                  placeholder={target?.kind === "align" ? `含「${target.ch}」的一句诗` : "写一句诗"}
+                  placeholder={target?.kind === "align" ? t("room.placeholderAlign", { ch: target.ch }) : t("room.placeholderWrite")}
                   onInput={(e) => {
                     setText(e.currentTarget.value);
                     if (target?.kind !== "edit") store.setDraft(e.currentTarget.value);
@@ -671,10 +672,10 @@ function RoomView(props: {
               </div>
               <div class="composer-foot">
                 <button class="btn small ghost" onPointerDown={(e) => e.preventDefault()} onClick={closeComposer}>
-                  收起
+                  {t("room.collapse")}
                 </button>
                 <button class="btn small primary" onPointerDown={(e) => e.preventDefault()} onClick={generate} disabled={!text.trim()}>
-                  {target?.kind === "edit" ? "预览修改" : "生成活字"}
+                  {target?.kind === "edit" ? t("room.previewEdit") : t("room.generateTiles")}
                 </button>
               </div>
             </div>
@@ -682,7 +683,7 @@ function RoomView(props: {
         ) : (
           !p && (
             <button class="composer-pill" key="pill" onClick={() => openComposer(null)}>
-              {store.canPlace || !room ? "✎ 写一句诗" : "房间已锁定"}
+              {store.canPlace || !room ? t("room.writePoemBtn") : t("room.roomLockedBtn")}
             </button>
           )
         )}
@@ -692,13 +693,13 @@ function RoomView(props: {
         <div class="ended">
           <div>
             {store.endReason === "deleted"
-              ? "房间已被房主删除"
+              ? t("room.endedDeleted")
               : store.endReason === "kicked"
-                ? "你已被移出房间"
-                : "你不是该房间的成员"}
+                ? t("room.endedKicked")
+                : t("room.endedNotMember")}
           </div>
           <button class="btn primary" onClick={() => navigate("/")}>
-            返回首页
+            {t("room.backHome")}
           </button>
         </div>
       )}
@@ -723,21 +724,21 @@ function RoomView(props: {
     <>
       {roomView}
       {moreOpen && status === "open" && (
-        <Sheet title="更多" onClose={() => setMoreOpen(false)}>
+        <Sheet title={t("room.more")} onClose={() => setMoreOpen(false)}>
           <button class="btn block" disabled={!canExport} onClick={() => {
             if (!canExport || !exportTitle) return;
             setExportSnapshot({ title: exportTitle, lines: [...store.lines.values()], date: Date.now() });
             setMoreOpen(false);
           }}>
-            导出盘面
+            {t("room.exportBoard")}
           </button>
-          {!canExport && <p class="hint">落子后即可导出盘面。</p>}
+          {!canExport && <p class="hint">{t("room.exportEmptyHint")}</p>}
           {!store.guest && room && (
             <button class="btn block room-more-settings" onClick={() => {
               setMoreOpen(false);
               setSettings(true);
             }}>
-              房间设置
+              {t("room.roomSettings")}
             </button>
           )}
         </Sheet>
@@ -754,21 +755,21 @@ function RoomView(props: {
               <p role="alert">{store.connectionError}</p>
             ) : (
               <p role="status">
-                <span class="spinner" /> {store.guest ? "正在读取本地棋盘…" : store.synced ? "房间连接已断开，正在重连…" : "正在连接房间…"}
+                <span class="spinner" /> {store.guest ? t("room.readingLocalBoard") : store.synced ? t("room.reconnectingRoom") : t("room.connectingRoom")}
               </p>
             )}
             {storageFailed && (
               <button class="btn primary" onClick={() => store.connect()}>
-                重新读取
+                {t("room.reloadBoard")}
               </button>
             )}{" "}
             {store.connectionError && (
               <button class="btn primary" onClick={() => store.connect()}>
-                重试联机
+                {t("start.retryOnline")}
               </button>
             )}{" "}
             <button class="btn" onClick={() => navigate(store.guest ? "/guest" : "/")}>
-              {store.guest ? "返回本地棋盘" : "返回首页"}
+              {store.guest ? t("room.backToLocalBoards") : t("room.backHome")}
             </button>
           </div>
         </div>

@@ -1,11 +1,12 @@
 import type { Line } from "../../shared/protocol";
 import { buildGrid, isReversed, lineBounds, step } from "../../shared/rules";
+import { t, zhCN } from "../../shared/i18n";
 import { BOARD_FONT, hashHue } from "./appearance";
 
 export const EXPORT_FORMATS = [
-  { name: "PNG", mime: "image/png", extension: "png", hint: "无损，适合保留汉字和格线的细节。" },
-  { name: "JPEG", mime: "image/jpeg", extension: "jpg", hint: "常用压缩格式，适合发给朋友。" },
-  { name: "WebP", mime: "image/webp", extension: "webp", hint: "压缩体积较小，适合网页使用。" },
+  { name: "PNG", mime: "image/png", extension: "png", hint: zhCN.export.formats.PNG.hint },
+  { name: "JPEG", mime: "image/jpeg", extension: "jpg", hint: zhCN.export.formats.JPEG.hint },
+  { name: "WebP", mime: "image/webp", extension: "webp", hint: zhCN.export.formats.WebP.hint },
 ] as const;
 
 export type ExportFormat = (typeof EXPORT_FORMATS)[number];
@@ -80,10 +81,10 @@ export function boardImageSize(board: BoardImage, scale: number) {
 export function boardImageSizeError({ width, height }: ReturnType<typeof boardImageSize>, format: ExportFormat) {
   const longEdge = Math.max(width, height);
   if (longEdge > MAX_BITMAP_EDGE || width * height > MAX_BITMAP_PIXELS) {
-    return "图片尺寸过大，无法生成当前清晰度的整盘图片。";
+    return t("export.sizeTooLarge");
   }
   if (format.mime === "image/webp" && longEdge > MAX_WEBP_EDGE) {
-    return "图片尺寸超出 WebP 的上限，请选择 PNG 或 JPEG。";
+    return t("export.webpTooLarge");
   }
   return "";
 }
@@ -154,7 +155,7 @@ export function drawBoardImage(canvas: HTMLCanvasElement, board: BoardImage, opt
   canvas.width = size.width;
   canvas.height = size.height;
   const ctx = canvas.getContext("2d");
-  if (!ctx) throw new Error("当前浏览器无法绘制图片");
+  if (!ctx) throw new Error(t("export.canvasContextError"));
 
   ctx.fillStyle = "#fffaf0";
   ctx.fillRect(0, 0, size.width, size.height);
@@ -169,7 +170,7 @@ export function drawBoardImage(canvas: HTMLCanvasElement, board: BoardImage, opt
     ctx.drawImage(options.logo, logoLeft, 43, 26, 26);
     ctx.font = "600 15px system-ui, sans-serif";
     ctx.fillStyle = "#725e49";
-    ctx.fillText("诗词摊煎饼", logoLeft + 35, 56);
+    ctx.fillText(t("app.name"), logoLeft + 35, 56);
   }
 
   ctx.beginPath();
@@ -182,7 +183,7 @@ export function drawBoardImage(canvas: HTMLCanvasElement, board: BoardImage, opt
   if (CELL_SIZE * scale >= 3) drawGrid(ctx, board);
   drawPoems(ctx, board);
 
-  const meta = [options.showCount ? `${board.bands.length} 句` : "", options.dateLabel].filter(Boolean).join(" · ");
+  const meta = [options.showCount ? t("common.lineCount", { count: board.bands.length }) : "", options.dateLabel].filter(Boolean).join(" · ");
   ctx.textAlign = "right";
   ctx.font = "19px system-ui, sans-serif";
   ctx.fillStyle = "#725e49";
@@ -199,14 +200,14 @@ export function downloadBoardImage(canvas: HTMLCanvasElement, title: string, for
   return new Promise<void>((resolve, reject) => {
     canvas.toBlob((blob) => {
       if (!blob || blob.type !== format.mime) {
-        reject(new Error("无法生成所选格式"));
+        reject(new Error(t("export.unsupportedFormatError")));
         return;
       }
       const name = title.replace(/[\\/:*?"<>|]/g, "_").replace(/^[.\s]+|[.\s]+$/g, "");
       const url = URL.createObjectURL(blob);
       const link = document.createElement("a");
       link.href = url;
-      link.download = `${name || "诗词盘面"}.${format.extension}`;
+      link.download = `${name || t("export.defaultFileName")}.${format.extension}`;
       document.body.append(link);
       try {
         link.click();

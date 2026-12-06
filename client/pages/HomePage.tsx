@@ -2,6 +2,7 @@ import { useEffect, useRef, useState } from "preact/hooks";
 import type { PwaUpdateState } from "../pwa-update";
 import { UpdateIndicator } from "../ui/UpdateIndicator";
 import { LIMITS, type Me, type RoomSummary } from "../../shared/protocol";
+import { t, zhCN } from "../../shared/i18n";
 import { api, errMsg } from "../api";
 import { navigate } from "../router";
 import { Sheet } from "../ui/Sheet";
@@ -15,15 +16,15 @@ type Tab = keyof Lists;
 
 function ago(ts: number) {
   const d = Date.now() - ts;
-  if (d < 60_000) return "刚刚";
-  if (d < 3600_000) return `${Math.floor(d / 60_000)} 分钟前`;
-  if (d < 86400_000) return `${Math.floor(d / 3600_000)} 小时前`;
-  if (d < 30 * 86400_000) return `${Math.floor(d / 86400_000)} 天前`;
+  if (d < 60_000) return t("home.justNow");
+  if (d < 3600_000) return t("home.minutesAgo", { count: Math.floor(d / 60_000) });
+  if (d < 86400_000) return t("home.hoursAgo", { count: Math.floor(d / 3600_000) });
+  if (d < 30 * 86400_000) return t("home.daysAgo", { count: Math.floor(d / 86400_000) });
   return new Date(ts).toLocaleDateString("zh-CN");
 }
 
 function firstChar(name: string) {
-  return Array.from(name)[0] ?? "诗";
+  return Array.from(name)[0] ?? t("app.fallbackSealChar");
 }
 
 export function HomePage(props: {
@@ -48,28 +49,28 @@ export function HomePage(props: {
   return (
     <main class="page home-page">
       <div class="home-header">
-        <h1>诗词摊煎饼</h1>
+        <h1>{t("app.name")}</h1>
         {user && (
           <button class="btn ghost small" onClick={() => setAccount(true)}>
             {user.username} ▾
           </button>
         )}
       </div>
-      <nav class="play-modes" aria-label="游玩方式">
+      <nav class="play-modes" aria-label={t("home.playModesAria")}>
         <a href="/" aria-current={!local ? "page" : undefined} onClick={(event) => pickMode(event, "/")}>
-          联机房间
+          {t("home.onlineRooms")}
         </a>
         <a href="/guest" aria-current={local ? "page" : undefined} onClick={(event) => pickMode(event, "/guest")}>
-          本地棋盘
+          {t("home.localBoards")}
         </a>
       </nav>
-      <section hidden={local} aria-label="联机房间">
+      <section hidden={local} aria-label={t("home.onlineRooms")}>
         {user ? (
           <RoomsPanel key={user.id} active={!local} connection={props.connection} connectionError={props.connectionError} onRetry={props.onRetry} />
         ) : (
-          <div class="room-list" aria-label="房间列表">
+          <div class="room-list" aria-label={t("home.roomListAria")}>
             {props.connection === "ready" ? (
-              <button class="btn primary block" onClick={() => navigate("/login")}>登录联机</button>
+              <button class="btn primary block" onClick={() => navigate("/login")}>{t("home.loginToPlay")}</button>
             ) : (
               <RoomConnectionInfo connection={props.connection} error={props.connectionError} onRetry={props.onRetry} />
             )}
@@ -96,23 +97,23 @@ function RoomListLoading({ label }: { label: string }) {
   return (
     <div class="center-fill room-list-loading" role="status" aria-label={label}>
       <div class="loader" aria-hidden="true">
-        <span>摊</span>
-        <span>煎</span>
-        <span>饼</span>
+        {zhCN.app.loaderChars.map((ch) => (
+          <span key={ch}>{ch}</span>
+        ))}
       </div>
     </div>
   );
 }
 
 function RoomConnectionInfo(props: { connection: Exclude<ConnectionStatus, "ready">; error: string; onRetry: () => void }) {
-  if (props.connection === "checking") return <RoomListLoading label="正在连接联机服务" />;
+  if (props.connection === "checking") return <RoomListLoading label={t("home.connectingOnline")} />;
   if (props.connection === "offline") {
-    return <div class="empty" role="status">当前离线，联网后可以查看房间。</div>;
+    return <div class="empty" role="status">{t("home.offlineEmpty")}</div>;
   }
   return (
     <div class="error" role="alert">
       {props.error}{" "}
-      <button class="btn small" onClick={props.onRetry}>重试联机</button>
+      <button class="btn small" onClick={props.onRetry}>{t("start.retryOnline")}</button>
     </div>
   );
 }
@@ -161,7 +162,7 @@ function RoomsPanel(props: { active: boolean; connection: ConnectionStatus; conn
   async function restore(room: RoomSummary) {
     try {
       await api(`/api/rooms/${room.id}/restore`, { body: {} });
-      toast(`已恢复「${room.name}」`);
+      toast(t("home.roomRestored", { name: room.name }));
       setLists(null);
       void load();
     } catch (e) {
@@ -174,35 +175,35 @@ function RoomsPanel(props: { active: boolean; connection: ConnectionStatus; conn
   return (
     <>
       <button class="btn primary block" disabled={!ready} onClick={() => setCreating(true)}>
-        ＋ 新建房间
+        {t("home.createRoomBtn")}
       </button>
 
       <div class="tabs" role="tablist">
         <button class={tab === "owned" ? "active" : ""} onClick={() => pickTab("owned")}>
-          我创建的{lists ? ` ${lists.owned.length}` : ""}
+          {t("home.tabOwned")}{lists ? ` ${lists.owned.length}` : ""}
         </button>
         <button class={tab === "joined" ? "active" : ""} onClick={() => pickTab("joined")}>
-          我加入的{lists ? ` ${lists.joined.length}` : ""}
+          {t("home.tabJoined")}{lists ? ` ${lists.joined.length}` : ""}
         </button>
         <button class={tab === "deleted" ? "active" : ""} onClick={() => pickTab("deleted")}>
-          最近删除
+          {t("home.tabDeleted")}
         </button>
       </div>
 
-      <div class="room-list" aria-label="房间列表">
+      <div class="room-list" aria-label={t("home.roomListAria")}>
         {props.connection !== "ready" && <RoomConnectionInfo connection={props.connection} error={props.connectionError} onRetry={props.onRetry} />}
         {ready && error && (
           <div class="error" role="alert">
             {error}{" "}
-            <button class="btn small" onClick={() => void load()}>重试</button>
+            <button class="btn small" onClick={() => void load()}>{t("common.retry")}</button>
           </div>
         )}
-        {ready && !lists && !error && <RoomListLoading label="正在加载房间列表" />}
+        {ready && !lists && !error && <RoomListLoading label={t("home.loadingRooms")} />}
         {ready && !error && lists && items.length === 0 && (
           <div class="empty">
-            {tab === "owned" && "还没有房间，新建一个，邀请朋友一起摊吧"}
-            {tab === "joined" && "还没有加入别人的房间。打开朋友分享的邀请链接即可加入"}
-            {tab === "deleted" && `删除的房间会在这里保留 ${LIMITS.purgeDays} 天，期间可以恢复`}
+            {tab === "owned" && t("home.emptyOwned")}
+            {tab === "joined" && t("home.emptyJoined")}
+            {tab === "deleted" && t("home.emptyDeleted", { days: LIMITS.purgeDays })}
           </div>
         )}
         {ready && items.map((r, i) =>
@@ -214,11 +215,11 @@ function RoomsPanel(props: { active: boolean; connection: ConnectionStatus; conn
               <div class="meta">
                 <div class="name">{r.name}</div>
                 <div class="sub">
-                  {r.purgeAt ? `${Math.max(1, Math.ceil((r.purgeAt - Date.now()) / 86400_000))} 天后彻底删除` : ""}
+                  {r.purgeAt ? t("home.purgeInDays", { days: Math.max(1, Math.ceil((r.purgeAt - Date.now()) / 86400_000)) }) : ""}
                 </div>
               </div>
               <button class="btn small" onClick={() => restore(r)}>
-                恢复
+                {t("home.restore")}
               </button>
             </div>
           ) : (
@@ -232,8 +233,8 @@ function RoomsPanel(props: { active: boolean; connection: ConnectionStatus; conn
               <div class="meta">
                 <div class="name">{r.name}</div>
                 <div class="sub">
-                  {tab === "joined" ? `房主 ${r.ownerName} · ` : ""}
-                  {r.lineCount} 句 · {r.memberCount} 人 · {ago(r.lastActiveAt)}
+                  {tab === "joined" ? t("home.ownerPrefix", { name: r.ownerName }) : ""}
+                  {t("common.lineCount", { count: r.lineCount })} · {t("home.memberCount", { count: r.memberCount })} · {ago(r.lastActiveAt)}
                 </div>
               </div>
               <span style={{ color: "var(--muted)" }}>›</span>
@@ -243,14 +244,10 @@ function RoomsPanel(props: { active: boolean; connection: ConnectionStatus; conn
       </div>
 
       {ready && <details class="card rules" style={{ marginTop: 24, boxShadow: "none" }}>
-        <summary style={{ fontWeight: 600 }}>玩法说明</summary>
-        <p>· 在房间里输入一句诗，拖到盘面上放下。诗句可以横排或竖排。</p>
-        <p>· 新句中的字可以和盘面上相同的字共用一格，横竖都行，也可以同时与多句、在多处重合；与不同的字重叠则不能放下。</p>
-        <p>· 不允许与已有诗句完全重合，也不允许整句落在某一句之内。</p>
-        <p>· 横、竖按钮再点一次可以反向，让诗句从右到左或从下到上排。</p>
-        <p>· 长按诗句可以拿起移动、旋转或删除；长按某个字可以“以此字接句”；长按空白处可以在此写一句。</p>
-        <p>· 写诗时，点亮输入框旁的灯泡，就会按已输入的字从诗词库里列出可能的诗句，点一下即可填入。</p>
-        <p>· 单指拖动盘面，双指缩放。</p>
+        <summary style={{ fontWeight: 600 }}>{t("home.rulesTitle")}</summary>
+        {zhCN.home.rules.map((line, i) => (
+          <p key={i}>{line}</p>
+        ))}
       </details>}
 
       {ready && creating && (
@@ -283,17 +280,17 @@ function CreateRoomSheet(props: { onClose: () => void; onCreated: (id: string) =
     }
   }
   return (
-    <Sheet title="新建房间" onClose={props.onClose}>
+    <Sheet title={t("home.createRoomTitle")} onClose={props.onClose}>
       <form onSubmit={submit}>
         <div class="field">
-          <label for="rn">房间名</label>
+          <label for="rn">{t("home.roomNameLabel")}</label>
           <input
             id="rn"
             class="input"
             value={name}
             maxLength={LIMITS.roomNameMax * 2}
             onInput={(e) => setName(e.currentTarget.value)}
-            placeholder="例如：春日诗会"
+            placeholder={t("home.roomNamePlaceholder")}
             autoFocus
             required
           />
@@ -301,10 +298,10 @@ function CreateRoomSheet(props: { onClose: () => void; onCreated: (id: string) =
         {error && <div class="error">{error}</div>}
         <div class="sheet-actions">
           <button type="button" class="btn" onClick={props.onClose}>
-            取消
+            {t("common.cancel")}
           </button>
           <button class="btn primary" disabled={busy || !name.trim()}>
-            创建
+            {t("common.create")}
           </button>
         </div>
       </form>
@@ -340,7 +337,7 @@ function AccountSheet(props: { user: Me; onClose: () => void; onLogout: () => vo
     setError("");
     try {
       await api("/api/me/password", { body: { oldPassword: oldPw, newPassword: newPw } });
-      toast("密码已修改，其他设备需要重新登录");
+      toast(t("home.passwordChanged"));
       props.onClose();
     } catch (err) {
       setError(errMsg(err));
@@ -368,13 +365,13 @@ function AccountSheet(props: { user: Me; onClose: () => void; onLogout: () => vo
       {view === "menu" && (
         <div style={{ display: "flex", flexDirection: "column", gap: 10 }}>
           <button class="btn block" disabled={busy} onClick={() => { setError(""); setView("password"); }}>
-            修改密码
+            {t("home.changePassword")}
           </button>
           <button class="btn block" disabled={busy} onClick={() => { setError(""); setView("recovery"); }}>
-            重新生成恢复码
+            {t("home.regenerateRecovery")}
           </button>
           <button class="btn danger block" disabled={busy} onClick={logout}>
-            退出登录
+            {t("home.logout")}
           </button>
           {error && <div class="error" role="alert">{error}</div>}
         </div>
@@ -382,7 +379,7 @@ function AccountSheet(props: { user: Me; onClose: () => void; onLogout: () => vo
       {view === "password" && (
         <form onSubmit={changePassword}>
           <div class="field">
-            <label>原密码</label>
+            <label>{t("home.oldPasswordLabel")}</label>
             <input
               class="input"
               type="password"
@@ -393,7 +390,7 @@ function AccountSheet(props: { user: Me; onClose: () => void; onLogout: () => vo
             />
           </div>
           <div class="field">
-            <label>新密码（至少 8 位）</label>
+            <label>{t("home.newPasswordWithHint")}</label>
             <input
               class="input"
               type="password"
@@ -406,10 +403,10 @@ function AccountSheet(props: { user: Me; onClose: () => void; onLogout: () => vo
           {error && <div class="error">{error}</div>}
           <div class="sheet-actions">
             <button type="button" class="btn" onClick={() => { setError(""); setView("menu"); }}>
-              返回
+              {t("common.back")}
             </button>
             <button class="btn primary" disabled={busy}>
-              保存
+              {t("common.save")}
             </button>
           </div>
         </form>
@@ -417,16 +414,16 @@ function AccountSheet(props: { user: Me; onClose: () => void; onLogout: () => vo
       {view === "recovery" &&
         (code ? (
           <div>
-            <p class="hint">新的恢复码如下，旧恢复码已失效。请妥善保存。</p>
+            <p class="hint">{t("home.recoveryRegeneratedHint")}</p>
             <div class="recovery-code">{code}</div>
             <button class="btn primary block" onClick={props.onClose}>
-              我已保存
+              {t("home.recoverySavedBtn")}
             </button>
           </div>
         ) : (
           <form onSubmit={newRecovery}>
             <div class="field">
-              <label>输入当前密码以确认</label>
+              <label>{t("home.confirmCurrentPassword")}</label>
               <input
                 class="input"
                 type="password"
@@ -439,10 +436,10 @@ function AccountSheet(props: { user: Me; onClose: () => void; onLogout: () => vo
             {error && <div class="error">{error}</div>}
             <div class="sheet-actions">
               <button type="button" class="btn" onClick={() => { setError(""); setView("menu"); }}>
-                返回
+                {t("common.back")}
               </button>
               <button class="btn primary" disabled={busy}>
-                生成
+                {t("home.generate")}
               </button>
             </div>
           </form>

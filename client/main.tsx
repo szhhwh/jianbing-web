@@ -1,6 +1,7 @@
 import { render } from "preact";
 import { useEffect, useRef, useState } from "preact/hooks";
 import type { Me } from "../shared/protocol";
+import { t } from "../shared/i18n";
 import { api, errMsg } from "./api";
 import { usePwaUpdate } from "./pwa-update";
 import { navigate, safeNext, useLocation } from "./router";
@@ -42,15 +43,15 @@ function Pages({
 function StartPage({ status, retry }: { status: string; retry?: () => void }) {
   return (
     <main class="page start-page">
-      <h1 class="brand">诗词摊煎饼</h1>
-      <p class="brand-sub">一句接一句，越摊越大</p>
+      <h1 class="brand">{t("app.name")}</h1>
+      <p class="brand-sub">{t("app.subtitle")}</p>
       <div class="card start-actions">
         <button class="btn primary block" onClick={() => navigate("/guest")}>
-          单人游玩
+          {t("start.guestPlay")}
         </button>
-        <p class="hint">无需账号，进度只保存在当前浏览器。</p>
+        <p class="hint">{t("start.guestHint")}</p>
         <p class="hint start-status" role="status">{status}</p>
-        {retry && <button class="btn block" onClick={retry}>重试联机</button>}
+        {retry && <button class="btn block" onClick={retry}>{t("start.retryOnline")}</button>}
       </div>
     </main>
   );
@@ -91,7 +92,7 @@ function App() {
           signal: controller.signal,
         });
         if (controller.signal.aborted) return;
-        if (session.user === undefined) throw new Error("会话响应缺少用户状态");
+        if (session.user === undefined) throw new Error(t("start.sessionMissingUser"));
         setUser(session.user);
         sessionReady.current = true;
         setConnection("ready");
@@ -141,7 +142,7 @@ function App() {
       {connection !== "ready" && (
         <div class="start-overlay">
           <StartPage
-            status={connection === "checking" ? "正在连接服务器…" : connection === "offline" ? "当前离线" : connectionError}
+            status={connection === "checking" ? t("start.connecting") : connection === "offline" ? t("start.offline") : connectionError}
             retry={connection === "failed" ? retry : undefined}
           />
         </div>

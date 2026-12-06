@@ -1,5 +1,6 @@
 import { useState } from "preact/hooks";
 import type { Me } from "../../shared/protocol";
+import { t } from "../../shared/i18n";
 import { api, errMsg } from "../api";
 import { navigate, safeNext } from "../router";
 import { toast } from "../ui/Toast";
@@ -33,7 +34,7 @@ export function AuthPage(props: { mode: Mode; onAuthed: (u: Me) => void }) {
     if (busy || (requiresTurnstile && !turnstile.token)) return;
     setError("");
     if ((mode === "register" || mode === "recover") && password !== password2) {
-      setError("两次输入的密码不一致");
+      setError(t("auth.passwordMismatch"));
       return;
     }
     setBusy(true);
@@ -65,46 +66,46 @@ export function AuthPage(props: { mode: Mode; onAuthed: (u: Me) => void }) {
   if (recovery) {
     return (
       <div class="page">
-        <div class="brand">诗词摊煎饼</div>
+        <div class="brand">{t("app.name")}</div>
         <div class="card">
-          <h2 style={{ marginTop: 0 }}>请保存你的恢复码</h2>
+          <h2 style={{ marginTop: 0 }}>{t("auth.saveRecoveryTitle")}</h2>
           <p class="hint">
-            忘记密码时，凭用户名和恢复码即可重设密码。恢复码只显示这一次，使用后会自动更换。请截图或抄写保存。
+            {t("auth.saveRecoveryHint")}
           </p>
           <div class="recovery-code">{recovery.code}</div>
           <button
             class="btn block"
             onClick={() =>
               navigator.clipboard?.writeText(recovery.code).then(
-                () => toast("已复制"),
-                () => toast("复制失败，请手动抄写", "error"),
+                () => toast(t("common.copied")),
+                () => toast(t("auth.copyFailedManual"), "error"),
               )
             }
           >
-            复制恢复码
+            {t("auth.copyRecoveryCode")}
           </button>
           <label style={{ display: "flex", gap: 8, alignItems: "center", margin: "16px 0" }}>
             <input type="checkbox" checked={saved} onChange={(e) => setSaved(e.currentTarget.checked)} />
-            我已妥善保存恢复码
+            {t("auth.recoverySavedCheck")}
           </label>
           <button class="btn primary block" disabled={!saved} onClick={() => finish(recovery.user)}>
-            进入游戏
+            {t("auth.enterGame")}
           </button>
         </div>
       </div>
     );
   }
 
-  const title = { login: "登录", register: "注册", recover: "找回密码" }[mode];
+  const title = { login: t("auth.login"), register: t("auth.register"), recover: t("auth.recover") }[mode];
 
   return (
     <div class="page">
-      <div class="brand">诗词摊煎饼</div>
-      <div class="brand-sub">一句接一句，越摊越大</div>
+      <div class="brand">{t("app.name")}</div>
+      <div class="brand-sub">{t("app.subtitle")}</div>
       <form class="card" onSubmit={submit}>
         <h2 style={{ marginTop: 0 }}>{title}</h2>
         <div class="field">
-          <label for="u">用户名</label>
+          <label for="u">{t("auth.usernameLabel")}</label>
           <input
             id="u"
             class="input"
@@ -112,13 +113,13 @@ export function AuthPage(props: { mode: Mode; onAuthed: (u: Me) => void }) {
             autocapitalize="off"
             value={username}
             onInput={(e) => setUsername(e.currentTarget.value)}
-            placeholder={mode === "register" ? "2–16 位汉字、字母、数字或下划线" : ""}
+            placeholder={mode === "register" ? t("auth.usernamePlaceholder") : ""}
             required
           />
         </div>
         {mode === "recover" && (
           <div class="field">
-            <label for="c">恢复码</label>
+            <label for="c">{t("auth.recoveryCodeLabel")}</label>
             <input
               id="c"
               class="input"
@@ -131,7 +132,7 @@ export function AuthPage(props: { mode: Mode; onAuthed: (u: Me) => void }) {
           </div>
         )}
         <div class="field">
-          <label for="p">{mode === "recover" ? "新密码" : "密码"}</label>
+          <label for="p">{mode === "recover" ? t("auth.newPasswordLabel") : t("auth.passwordLabel")}</label>
           <input
             id="p"
             class="input"
@@ -139,13 +140,13 @@ export function AuthPage(props: { mode: Mode; onAuthed: (u: Me) => void }) {
             autocomplete={mode === "login" ? "current-password" : "new-password"}
             value={password}
             onInput={(e) => setPassword(e.currentTarget.value)}
-            placeholder={mode === "login" ? "" : "至少 8 位"}
+            placeholder={mode === "login" ? "" : t("auth.passwordPlaceholder")}
             required
           />
         </div>
         {mode !== "login" && (
           <div class="field">
-            <label for="p2">确认密码</label>
+            <label for="p2">{t("auth.confirmPasswordLabel")}</label>
             <input
               id="p2"
               class="input"
@@ -160,38 +161,38 @@ export function AuthPage(props: { mode: Mode; onAuthed: (u: Me) => void }) {
         {requiresTurnstile && (
           <div class="field">
             <div ref={turnstile.container} />
-            {turnstile.loading && <div class="hint" role="status">正在加载验证码…</div>}
+            {turnstile.loading && <div class="hint" role="status">{t("turnstile.loading")}</div>}
             {turnstile.error && (
               <>
                 <div class="error" role="alert">{turnstile.error}</div>
-                <button type="button" class="btn" onClick={turnstile.retry}>重试验证码</button>
+                <button type="button" class="btn" onClick={turnstile.retry}>{t("turnstile.retry")}</button>
               </>
             )}
           </div>
         )}
         {error && <div class="error" role="alert">{error}</div>}
         <button class="btn primary block" disabled={busy || (requiresTurnstile && !turnstile.token)}>
-          {busy ? "请稍候…" : title}
+          {busy ? t("common.pleaseWait") : title}
         </button>
         <div class="auth-links">
           {mode === "login" ? (
             <>
               <a href="#" onClick={(e) => (e.preventDefault(), go("register"))}>
-                没有账号？注册
+                {t("auth.noAccountRegister")}
               </a>
               <a href="#" onClick={(e) => (e.preventDefault(), go("recover"))}>
-                忘记密码
+                {t("auth.forgotPassword")}
               </a>
             </>
           ) : (
             <a href="#" onClick={(e) => (e.preventDefault(), go("login"))}>
-              已有账号？登录
+              {t("auth.hasAccountLogin")}
             </a>
           )}
         </div>
       </form>
       <button class="btn block guest-entry" onClick={() => navigate("/guest")}>
-        单人游玩
+        {t("start.guestPlay")}
       </button>
     </div>
   );

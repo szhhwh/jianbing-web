@@ -1,12 +1,13 @@
 import type { PwaUpdateState } from "../pwa-update";
+import { t, zhCN } from "../../shared/i18n";
 
 const labels = {
   idle: "",
-  available: "有新版",
-  downloading: "下载中",
-  ready: "更新",
-  applying: "更新中",
-  failed: "重试更新",
+  available: zhCN.update.available,
+  downloading: zhCN.update.downloading,
+  ready: zhCN.update.ready,
+  applying: zhCN.update.applying,
+  failed: zhCN.update.failed,
 } satisfies Record<PwaUpdateState, string>;
 
 export function UpdateIndicator({ state, onApply }: { state: PwaUpdateState; onApply: () => void }) {
@@ -15,7 +16,7 @@ export function UpdateIndicator({ state, onApply }: { state: PwaUpdateState; onA
     <footer class="home-update">
       <span role="status" class="home-update-status" aria-atomic="true">
         {actionable ? (
-          <span class="home-update-announcement">{state === "ready" ? "新版本已就绪" : "更新失败，请重试"}</span>
+          <span class="home-update-announcement">{state === "ready" ? t("update.readyAnnouncement") : t("update.failedAnnouncement")}</span>
         ) : state !== "idle" && (
           <span class="home-update-indicator">
             <UpdateIcon state={state} />
@@ -27,7 +28,7 @@ export function UpdateIndicator({ state, onApply }: { state: PwaUpdateState; onA
         <button
           class="home-update-indicator"
           type="button"
-          aria-label={state === "ready" ? "更新并重启" : undefined}
+          aria-label={state === "ready" ? t("update.applyAriaLabel") : undefined}
           onClick={onApply}
         >
           <UpdateIcon state={state} />

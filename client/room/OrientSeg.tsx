@@ -1,12 +1,8 @@
 // 横/竖切换：点另一个轴切换横竖；再点当前轴则反向（从右到左 / 从下到上）
 import { axisOf, isReversed, type Axis, type Orientation } from "../../shared/rules";
+import { t, zhCN } from "../../shared/i18n";
 
-export const ORIENT_LABEL: Record<Orientation, string> = {
-  h: "横排",
-  hr: "横排·从右到左",
-  v: "竖排",
-  vr: "竖排·从下到上",
-};
+export const ORIENT_LABEL: Record<Orientation, string> = zhCN.board.orient;
 
 export function OrientSeg(props: { o: Orientation; onPick: (axis: Axis) => void; dark?: boolean }) {
   const axis = axisOf(props.o);
@@ -15,7 +11,7 @@ export function OrientSeg(props: { o: Orientation; onPick: (axis: Axis) => void;
     <button
       type="button"
       class={axis === a ? "on" : ""}
-      aria-label={axis === a ? `${ORIENT_LABEL[props.o]}，再点一次反向` : label}
+      aria-label={axis === a ? t("board.orientFlipAria", { label: ORIENT_LABEL[props.o] }) : label}
       // 不抢输入框焦点，避免键盘收起
       onPointerDown={(e) => e.preventDefault()}
       onClick={() => props.onPick(a)}
@@ -27,10 +23,10 @@ export function OrientSeg(props: { o: Orientation; onPick: (axis: Axis) => void;
     </button>
   );
   return (
-    <div class={`seg orient-seg ${props.dark ? "dark" : ""}`} role="group" aria-label="排列方向">
+    <div class={`seg orient-seg ${props.dark ? "dark" : ""}`} role="group" aria-label={t("board.orientGroupAria")}>
       <span class={`seg-thumb ${axis}`} />
-      {btn("h", "横", "→")}
-      {btn("v", "竖", "↓")}
+      {btn("h", t("board.orientHShort"), "→")}
+      {btn("v", t("board.orientVShort"), "↓")}
     </div>
   );
 }

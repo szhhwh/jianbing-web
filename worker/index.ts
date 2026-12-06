@@ -1,6 +1,7 @@
 import { Hono, type Context } from "hono";
 import { getCookie, setCookie, deleteCookie } from "hono/cookie";
 import { LIMITS, type Me, type RoomSettings, type RoomSummary } from "../shared/protocol";
+import { t } from "../shared/i18n";
 import {
   hashPassword,
   newRecoveryCode,
@@ -34,11 +35,11 @@ app.onError((err, c) => {
     if (limit === "daily") {
       const now = Date.now();
       c.header("Retry-After", String(Math.ceil((nextD1Day(now) - now) / 1000)));
-      return c.json({ error: "联机服务今日用量已达上限，请稍后再试", code: "D1_DAILY_LIMIT" }, 503);
+      return c.json({ error: t("worker.d1DailyLimit"), code: "D1_DAILY_LIMIT" }, 503);
     }
-    return c.json({ error: "联机服务存储空间已满，请稍后再试", code: "D1_STORAGE_LIMIT" }, 503);
+    return c.json({ error: t("worker.d1StorageLimit"), code: "D1_STORAGE_LIMIT" }, 503);
   }
-  return c.json({ error: "服务器开小差了，请稍后再试" }, 500);
+  return c.json({ error: t("worker.internalError") }, 500);
 });
 
 /** 防跨站：所有非 GET 请求与 WebSocket 都要求同源 Origin。 */
@@ -47,7 +48,7 @@ app.use("/api/*", async (c, next) => {
   const isWs = c.req.header("Upgrade") === "websocket";
   if (c.req.method !== "GET" || isWs) {
     const origin = c.req.header("Origin");
-    if (origin && origin !== new URL(c.req.url).origin) return c.json({ error: "非法来源" }, 403);
+    if (origin && origin !== new URL(c.req.url).origin) return c.json({ error: t("worker.invalidOrigin") }, 403);
   }
   await next();
 });
@@ -134,7 +135,7 @@ async function currentUser(c: Ctx): Promise<Me | null> {
 
 const requireUser = async (c: Ctx, next: () => Promise<void>) => {
   const user = await currentUser(c);
-  if (!user) return c.json({ error: "请先登录" }, 401);
+  if (!user) return c.json({ error: t("worker.loginRequired") }, 401);
   c.set("user", user);
   await next();
 };
@@ -142,12 +143,12 @@ const requireUser = async (c: Ctx, next: () => Promise<void>) => {
 // ---------------- 账号 ----------------
 
 function validatePassword(pw: string): string | null {
-  if (pw.length < 8) return "密码至少 8 位";
-  if (pw.length > 128) return "密码太长";
+  if (pw.length < 8) return t("worker.passwordTooShort");
+  if (pw.length > 128) return t("worker.passwordTooLong");
   return null;
 }
 
-const turnstileUnavailable = (c: Ctx) => c.json({ error: "验证码暂时不可用，请稍后重试" }, 503);
+const turnstileUnavailable = (c: Ctx) => c.json({ error: t("worker.turnstileUnavailable") }, 503);
 
 app.get("/api/auth/turnstile", (c) => {
   const { TURNSTILE_SITE_KEY: siteKey, TURNSTILE_SECRET_KEY: secret } = c.env;
@@ -156,7 +157,7 @@ app.get("/api/auth/turnstile", (c) => {
 });
 
 async function verifyTurnstile(c: Ctx, token: string) {
-  if (!token || token.length > 2048) return c.json({ error: "请先完成人机验证" }, 400);
+  if (!token || token.length > 2048) return c.json({ error: t("worker.turnstileRequired") }, 400);
   const { TURNSTILE_SITE_KEY: siteKey, TURNSTILE_SECRET_KEY: secret } = c.env;
   if (!siteKey || !secret) return turnstileUnavailable(c);
 
@@ -176,7 +177,7 @@ async function verifyTurnstile(c: Ctx, token: string) {
     if (errors.some((code) => ["internal-error", "missing-input-secret", "invalid-input-secret"].includes(code))) {
       return turnstileUnavailable(c);
     }
-    return c.json({ error: "人机验证失败或已过期，请重试" }, 403);
+    return c.json({ error: t("worker.turnstileFailed") }, 403);
   } catch {
     return turnstileUnavailable(c);
   }
@@ -186,17 +187,17 @@ app.post("/api/auth/register", async (c) => {
   const body = await readJson(c);
   const username = str(body.username).normalize("NFC").trim();
   const password = str(body.password);
-  if (!USERNAME_RE.test(username)) return c.json({ error: "用户名为 2–16 位汉字、字母、数字或下划线" }, 400);
+  if (!USERNAME_RE.test(username)) return c.json({ error: t("worker.invalidUsername") }, 400);
   const pwErr = validatePassword(password);
   if (pwErr) return c.json({ error: pwErr }, 400);
   if (!(await rateLimit(c, `reg:${clientIp(c)}`, 10, 3600_000)))
-    return c.json({ error: "注册太频繁，请稍后再试" }, 429);
+    return c.json({ error: t("worker.registerRateLimited") }, 429);
   const challengeError = await verifyTurnstile(c, str(body.turnstileToken));
   if (challengeError) return challengeError;
 
   const key = username.toLowerCase();
   const exists = await c.env.DB.prepare(`SELECT 1 FROM users WHERE username_key = ?`).bind(key).first();
-  if (exists) return c.json({ error: "该用户名已被使用" }, 409);
+  if (exists) return c.json({ error: t("worker.usernameTaken") }, 409);
 
   const { hash, salt } = await hashPassword(password);
   const recoveryCode = newRecoveryCode();
@@ -211,7 +212,7 @@ app.post("/api/auth/register", async (c) => {
       session.insert,
     ]);
   } catch (error) {
-    if (usernameConflict(error)) return c.json({ error: "该用户名已被使用" }, 409);
+    if (usernameConflict(error)) return c.json({ error: t("worker.usernameTaken") }, 409);
     throw error;
   }
   setSessionCookie(c, session.token);
@@ -224,7 +225,7 @@ app.post("/api/auth/login", async (c) => {
   const password = str(body.password);
   const key = username.toLowerCase();
   if (!(await rateLimit(c, `login:${clientIp(c)}:${key}`, 10, 600_000)))
-    return c.json({ error: "尝试次数过多，请 10 分钟后再试" }, 429);
+    return c.json({ error: t("worker.tooManyAttemptsWait") }, 429);
   const challengeError = await verifyTurnstile(c, str(body.turnstileToken));
   if (challengeError) return challengeError;
   const user = await c.env.DB.prepare(`SELECT id, username, pw_hash, pw_salt FROM users WHERE username_key = ?`)
@@ -232,10 +233,10 @@ app.post("/api/auth/login", async (c) => {
     .first<{ id: string; username: string; pw_hash: string; pw_salt: string }>();
   if (!user) {
     await hashPassword(password); // 统一耗时，避免枚举用户名
-    return c.json({ error: "用户名或密码错误" }, 401);
+    return c.json({ error: t("worker.invalidCredentials") }, 401);
   }
   const { hash } = await hashPassword(password, user.pw_salt);
-  if (!timingSafeEqualHex(hash, user.pw_hash)) return c.json({ error: "用户名或密码错误" }, 401);
+  if (!timingSafeEqualHex(hash, user.pw_hash)) return c.json({ error: t("worker.invalidCredentials") }, 401);
   const session = await newSession(c, user.id);
   await session.insert.run();
   setSessionCookie(c, session.token);
@@ -257,12 +258,12 @@ app.post("/api/auth/recover", async (c) => {
   const pwErr = validatePassword(password);
   if (pwErr) return c.json({ error: pwErr }, 400);
   if (!(await rateLimit(c, `recover:${clientIp(c)}`, 10, 3600_000)))
-    return c.json({ error: "尝试次数过多，请稍后再试" }, 429);
+    return c.json({ error: t("worker.tooManyAttempts") }, 429);
   const user = await c.env.DB.prepare(`SELECT id, username, recovery_hash FROM users WHERE username_key = ?`)
     .bind(key)
     .first<{ id: string; username: string; recovery_hash: string }>();
   if (!user || !timingSafeEqualHex(await sha256Hex(code), user.recovery_hash))
-    return c.json({ error: "用户名或恢复码不正确" }, 401);
+    return c.json({ error: t("worker.invalidRecovery") }, 401);
   const { hash, salt } = await hashPassword(password);
   const recoveryCode = newRecoveryCode();
   const session = await newSession(c, user.id);
@@ -292,12 +293,12 @@ app.post("/api/me/password", requireUser, async (c) => {
   const newPw = str(body.newPassword);
   const pwErr = validatePassword(newPw);
   if (pwErr) return c.json({ error: pwErr }, 400);
-  if (!(await rateLimit(c, `pw:${me.id}`, 10, 600_000))) return c.json({ error: "尝试次数过多" }, 429);
+  if (!(await rateLimit(c, `pw:${me.id}`, 10, 600_000))) return c.json({ error: t("worker.rateLimited") }, 429);
   const row = await c.env.DB.prepare(`SELECT pw_hash, pw_salt FROM users WHERE id = ?`)
     .bind(me.id)
     .first<{ pw_hash: string; pw_salt: string }>();
   const { hash: oldHash } = await hashPassword(oldPw, row!.pw_salt);
-  if (!timingSafeEqualHex(oldHash, row!.pw_hash)) return c.json({ error: "原密码不正确" }, 401);
+  if (!timingSafeEqualHex(oldHash, row!.pw_hash)) return c.json({ error: t("worker.oldPasswordIncorrect") }, 401);
   const { hash, salt } = await hashPassword(newPw);
   const session = await newSession(c, me.id);
   await c.env.DB.batch([
@@ -316,7 +317,7 @@ app.post("/api/me/recovery-code", requireUser, async (c) => {
     .bind(me.id)
     .first<{ pw_hash: string; pw_salt: string }>();
   const { hash } = await hashPassword(str(body.password), row!.pw_salt);
-  if (!timingSafeEqualHex(hash, row!.pw_hash)) return c.json({ error: "密码不正确" }, 401);
+  if (!timingSafeEqualHex(hash, row!.pw_hash)) return c.json({ error: t("worker.passwordIncorrect") }, 401);
   const recoveryCode = newRecoveryCode();
   await c.env.DB.prepare(`UPDATE users SET recovery_hash = ? WHERE id = ?`)
     .bind(await sha256Hex(normalizeRecoveryCode(recoveryCode)), me.id)
@@ -333,7 +334,7 @@ function roomStub(env: Env, roomId: string) {
 }
 
 function indexNotice(indexPending?: boolean) {
-  return indexPending ? { warning: "操作已生效，房间列表暂时未同步" } : {};
+  return indexPending ? { warning: t("worker.roomIndexSyncPending") } : {};
 }
 
 type RoomCandidate = {
@@ -376,7 +377,7 @@ app.get("/api/rooms", requireUser, async (c) => {
     }
   } catch (error) {
     console.error("room list state unavailable", error);
-    return c.json({ error: "房间列表暂时无法刷新，请重试" }, 503);
+    return c.json({ error: t("worker.roomListRefreshFailed") }, 503);
   }
   lists.deleted.sort((a, b) => b.deletedAt! - a.deletedAt!);
   return c.json(lists);
@@ -386,14 +387,14 @@ app.post("/api/rooms", requireUser, async (c) => {
   const me = c.get("user");
   const body = await readJson(c);
   const name = validName(str(body.name), LIMITS.roomNameMax);
-  if (!name) return c.json({ error: `房间名为 1–${LIMITS.roomNameMax} 个字` }, 400);
+  if (!name) return c.json({ error: t("worker.roomNameLength", { max: LIMITS.roomNameMax }) }, 400);
   const candidates = await c.env.DB.prepare(`SELECT id FROM rooms WHERE owner_id = ?`)
     .bind(me.id)
     .all<{ id: string }>();
   if (candidates.results.length >= LIMITS.maxOwnedRooms) {
     const owned = await readRoomListStates(c.env, me.id, candidates.results);
     if (owned.filter((room) => room?.deletedAt === null).length >= LIMITS.maxOwnedRooms) {
-      return c.json({ error: "你创建的房间数量已达上限" }, 409);
+      return c.json({ error: t("worker.ownedRoomsLimit") }, 409);
     }
   }
 
@@ -432,7 +433,7 @@ app.post("/api/rooms", requireUser, async (c) => {
 /** 未加入时查看邀请信息 */
 app.get("/api/rooms/:id/preview", requireUser, async (c) => {
   const id = c.req.param("id") ?? "";
-  if (!ROOM_ID_RE.test(id)) return c.json({ error: "房间不存在" }, 404);
+  if (!ROOM_ID_RE.test(id)) return c.json({ error: t("worker.roomNotFound") }, 404);
   const r = await roomStub(c.env, id).preview(c.req.query("c") ?? "");
   if (!r.ok) return c.json({ error: r.error }, r.status as 403);
   return c.json({ name: r.name, memberCount: r.memberCount, ownerName: r.ownerName });
@@ -441,7 +442,7 @@ app.get("/api/rooms/:id/preview", requireUser, async (c) => {
 app.post("/api/rooms/:id/join", requireUser, async (c) => {
   const me = c.get("user");
   const id = c.req.param("id") ?? "";
-  if (!ROOM_ID_RE.test(id)) return c.json({ error: "房间不存在" }, 404);
+  if (!ROOM_ID_RE.test(id)) return c.json({ error: t("worker.roomNotFound") }, 404);
   const body = await readJson(c);
   const r = await roomStub(c.env, id).join(me.id, me.username, str(body.code));
   if (!r.ok) return c.json({ error: r.error }, r.status as 403);
@@ -450,7 +451,7 @@ app.post("/api/rooms/:id/join", requireUser, async (c) => {
 
 app.get("/api/rooms/:id", requireUser, async (c) => {
   const id = c.req.param("id") ?? "";
-  if (!ROOM_ID_RE.test(id)) return c.json({ error: "房间不存在" }, 404);
+  if (!ROOM_ID_RE.test(id)) return c.json({ error: t("worker.roomNotFound") }, 404);
   const r = await roomStub(c.env, id).info(c.get("user").id);
   if (!r.ok) return c.json({ error: r.error }, r.status as 403);
   return c.json({ room: r.room, role: r.role, members: r.members, boardState: r.boardState });
@@ -458,10 +459,10 @@ app.get("/api/rooms/:id", requireUser, async (c) => {
 
 app.post("/api/rooms/:id/boards", requireUser, async (c) => {
   const id = c.req.param("id") ?? "";
-  if (!ROOM_ID_RE.test(id)) return c.json({ error: "房间不存在" }, 404);
+  if (!ROOM_ID_RE.test(id)) return c.json({ error: t("worker.roomNotFound") }, 404);
   const body = await readJson(c);
   const name = validName(str(body.name), LIMITS.boardNameMax);
-  if (!name) return c.json({ error: `棋盘名称为 1–${LIMITS.boardNameMax} 个字` }, 400);
+  if (!name) return c.json({ error: t("worker.boardNameLength", { max: LIMITS.boardNameMax }) }, 400);
   const r = await roomStub(c.env, id).createBoard(c.get("user").id, name);
   if (!r.ok) return c.json({ error: r.error }, r.status as 403);
   return c.json({ ok: true }, 201);
@@ -469,10 +470,10 @@ app.post("/api/rooms/:id/boards", requireUser, async (c) => {
 
 app.patch("/api/rooms/:id/boards/:boardId", requireUser, async (c) => {
   const id = c.req.param("id") ?? "";
-  if (!ROOM_ID_RE.test(id)) return c.json({ error: "房间不存在" }, 404);
+  if (!ROOM_ID_RE.test(id)) return c.json({ error: t("worker.roomNotFound") }, 404);
   const body = await readJson(c);
   const name = validName(str(body.name), LIMITS.boardNameMax);
-  if (!name) return c.json({ error: `棋盘名称为 1–${LIMITS.boardNameMax} 个字` }, 400);
+  if (!name) return c.json({ error: t("worker.boardNameLength", { max: LIMITS.boardNameMax }) }, 400);
   const r = await roomStub(c.env, id).renameBoard(c.get("user").id, c.req.param("boardId") ?? "", name);
   if (!r.ok) return c.json({ error: r.error }, r.status as 403);
   return c.json({ ok: true });
@@ -480,7 +481,7 @@ app.patch("/api/rooms/:id/boards/:boardId", requireUser, async (c) => {
 
 app.delete("/api/rooms/:id/boards/:boardId", requireUser, async (c) => {
   const id = c.req.param("id") ?? "";
-  if (!ROOM_ID_RE.test(id)) return c.json({ error: "房间不存在" }, 404);
+  if (!ROOM_ID_RE.test(id)) return c.json({ error: t("worker.roomNotFound") }, 404);
   const r = await roomStub(c.env, id).deleteBoard(c.get("user").id, c.req.param("boardId") ?? "");
   if (!r.ok) return c.json({ error: r.error }, r.status as 403);
   return c.json({ ok: true });
@@ -488,7 +489,7 @@ app.delete("/api/rooms/:id/boards/:boardId", requireUser, async (c) => {
 
 app.post("/api/rooms/:id/boards/:boardId/activate", requireUser, async (c) => {
   const id = c.req.param("id") ?? "";
-  if (!ROOM_ID_RE.test(id)) return c.json({ error: "房间不存在" }, 404);
+  if (!ROOM_ID_RE.test(id)) return c.json({ error: t("worker.roomNotFound") }, 404);
   const r = await roomStub(c.env, id).activateBoard(c.get("user").id, c.req.param("boardId") ?? "");
   if (!r.ok) return c.json({ error: r.error }, r.status as 403);
   return c.json({ ok: true });
@@ -496,12 +497,12 @@ app.post("/api/rooms/:id/boards/:boardId/activate", requireUser, async (c) => {
 
 app.patch("/api/rooms/:id", requireUser, async (c) => {
   const id = c.req.param("id") ?? "";
-  if (!ROOM_ID_RE.test(id)) return c.json({ error: "房间不存在" }, 404);
+  if (!ROOM_ID_RE.test(id)) return c.json({ error: t("worker.roomNotFound") }, 404);
   const body = await readJson(c);
   const patch: { name?: string; locked?: boolean; allowEditOthers?: boolean } = {};
   if (body.name !== undefined) {
     const name = validName(str(body.name), LIMITS.roomNameMax);
-    if (!name) return c.json({ error: `房间名为 1–${LIMITS.roomNameMax} 个字` }, 400);
+    if (!name) return c.json({ error: t("worker.roomNameLength", { max: LIMITS.roomNameMax }) }, 400);
     patch.name = name;
   }
   if (typeof body.locked === "boolean") patch.locked = body.locked;
@@ -513,7 +514,7 @@ app.patch("/api/rooms/:id", requireUser, async (c) => {
 
 app.post("/api/rooms/:id/invite/reset", requireUser, async (c) => {
   const id = c.req.param("id") ?? "";
-  if (!ROOM_ID_RE.test(id)) return c.json({ error: "房间不存在" }, 404);
+  if (!ROOM_ID_RE.test(id)) return c.json({ error: t("worker.roomNotFound") }, 404);
   const r = await roomStub(c.env, id).resetInvite(c.get("user").id);
   if (!r.ok) return c.json({ error: r.error }, r.status as 403);
   return c.json({ room: r.room });
@@ -527,22 +528,22 @@ async function removeMember(c: Ctx, roomId: string, targetId: string) {
 
 app.post("/api/rooms/:id/kick", requireUser, async (c) => {
   const id = c.req.param("id") ?? "";
-  if (!ROOM_ID_RE.test(id)) return c.json({ error: "房间不存在" }, 404);
+  if (!ROOM_ID_RE.test(id)) return c.json({ error: t("worker.roomNotFound") }, 404);
   const body = await readJson(c);
   const target = str(body.userId);
-  if (!target || target === c.get("user").id) return c.json({ error: "参数错误" }, 400);
+  if (!target || target === c.get("user").id) return c.json({ error: t("worker.invalidParams") }, 400);
   return removeMember(c, id, target);
 });
 
 app.post("/api/rooms/:id/leave", requireUser, async (c) => {
   const id = c.req.param("id") ?? "";
-  if (!ROOM_ID_RE.test(id)) return c.json({ error: "房间不存在" }, 404);
+  if (!ROOM_ID_RE.test(id)) return c.json({ error: t("worker.roomNotFound") }, 404);
   return removeMember(c, id, c.get("user").id);
 });
 
 app.delete("/api/rooms/:id", requireUser, async (c) => {
   const id = c.req.param("id") ?? "";
-  if (!ROOM_ID_RE.test(id)) return c.json({ error: "房间不存在" }, 404);
+  if (!ROOM_ID_RE.test(id)) return c.json({ error: t("worker.roomNotFound") }, 404);
   const body = await readJson(c);
   const r = await roomStub(c.env, id).softDelete(c.get("user").id, str(body.confirmName).trim());
   if (!r.ok) return c.json({ error: r.error }, r.status as 403);
@@ -551,7 +552,7 @@ app.delete("/api/rooms/:id", requireUser, async (c) => {
 
 app.post("/api/rooms/:id/restore", requireUser, async (c) => {
   const id = c.req.param("id") ?? "";
-  if (!ROOM_ID_RE.test(id)) return c.json({ error: "房间不存在" }, 404);
+  if (!ROOM_ID_RE.test(id)) return c.json({ error: t("worker.roomNotFound") }, 404);
   const r = await roomStub(c.env, id).restoreRoom(c.get("user").id);
   if (!r.ok) return c.json({ error: r.error }, r.status as 403);
   return c.json({ ok: true });
@@ -583,18 +584,18 @@ app.get("/api/poems/suggest", requireUser, async (c) => {
 });
 
 app.get("/api/rooms/:id/ws", async (c) => {
-  if (c.req.header("Upgrade") !== "websocket") return c.json({ error: "需要 WebSocket" }, 426);
+  if (c.req.header("Upgrade") !== "websocket") return c.json({ error: t("worker.websocketRequired") }, 426);
   const id = c.req.param("id") ?? "";
-  if (!ROOM_ID_RE.test(id)) return c.json({ error: "房间不存在" }, 404);
+  if (!ROOM_ID_RE.test(id)) return c.json({ error: t("worker.roomNotFound") }, 404);
   const user = await currentUser(c);
-  if (!user) return c.json({ error: "请先登录" }, 401);
+  if (!user) return c.json({ error: t("worker.loginRequired") }, 401);
   const req = new Request(c.req.raw);
   req.headers.set("X-JB-User-Id", user.id);
   req.headers.set("X-JB-Username", encodeURIComponent(user.username));
   return roomStub(c.env, id).fetch(req);
 });
 
-app.all("/api/*", (c) => c.json({ error: "接口不存在" }, 404));
+app.all("/api/*", (c) => c.json({ error: t("worker.apiNotFound") }, 404));
 
 // ---------------- 定时清理 ----------------
 

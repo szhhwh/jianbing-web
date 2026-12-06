@@ -1,6 +1,7 @@
 // 每个房间一个 SQLite Durable Object：房间内容与权限的唯一真相。
 import { DurableObject } from "cloudflare:workers";
 import * as v from "valibot";
+import { t } from "../shared/i18n";
 import {
   addToGrid,
   buildGrid,
@@ -248,8 +249,8 @@ export class RoomDO extends DurableObject<Env> {
   }
 
   private ensureAlive(): RoomErr | null {
-    if (!this.room) return { ok: false, error: "房间不存在", status: 404 };
-    if (this.deletedAt) return { ok: false, error: "房间已被删除", status: 410 };
+    if (!this.room) return { ok: false, error: t("worker.roomNotFound"), status: 404 };
+    if (this.deletedAt) return { ok: false, error: t("worker.roomDeleted"), status: 410 };
     return null;
   }
 
@@ -275,7 +276,7 @@ export class RoomDO extends DurableObject<Env> {
   async preview(code: string): Promise<RoomResult<{ name: string; ownerName: string; memberCount: number }>> {
     const dead = this.ensureAlive();
     if (dead) return dead;
-    if (code !== this.room!.inviteCode) return { ok: false, error: "邀请链接无效或已失效", status: 403 };
+    if (code !== this.room!.inviteCode) return { ok: false, error: t("worker.invalidInvite"), status: 403 };
     return { ok: true, name: this.room!.name, ownerName: this.members.get(this.room!.ownerId)!.username, memberCount: this.members.size };
   }
 
@@ -293,7 +294,7 @@ export class RoomDO extends DurableObject<Env> {
     const dead = this.ensureAlive();
     if (dead) return dead;
     const me = this.members.get(userId);
-    if (!me) return { ok: false, error: "你不是该房间成员", status: 403 };
+    if (!me) return { ok: false, error: t("worker.notRoomMember"), status: 403 };
     return { ok: true, room: this.room!, role: me.role, members: [...this.members.values()], boardState: this.boardState() };
   }
 
@@ -304,8 +305,8 @@ export class RoomDO extends DurableObject<Env> {
     if (existing) {
       this.markIndexDirty(userId);
     } else {
-      if (code !== this.room!.inviteCode) return { ok: false, error: "邀请链接无效或已失效", status: 403 };
-      if (this.members.size >= LIMITS.maxMembersPerRoom) return { ok: false, error: "房间人数已满", status: 409 };
+      if (code !== this.room!.inviteCode) return { ok: false, error: t("worker.invalidInvite"), status: 403 };
+      if (this.members.size >= LIMITS.maxMembersPerRoom) return { ok: false, error: t("worker.roomFull"), status: 409 };
       const m: Member = { userId, username, role: "member", joinedAt: Date.now() };
       this.ctx.storage.transactionSync(() => {
         this.saveMember(m);
@@ -320,7 +321,7 @@ export class RoomDO extends DurableObject<Env> {
   private requireOwner(userId: string): RoomErr | null {
     const dead = this.ensureAlive();
     if (dead) return dead;
-    if (this.room!.ownerId !== userId) return { ok: false, error: "只有房主可以这样做", status: 403 };
+    if (this.room!.ownerId !== userId) return { ok: false, error: t("worker.ownerOnly"), status: 403 };
     return null;
   }
 
@@ -328,7 +329,7 @@ export class RoomDO extends DurableObject<Env> {
     const err = this.requireOwner(userId);
     if (err) return err;
     if (this.sql.exec<{ count: number }>(`SELECT count(*) AS count FROM boards`).one().count >= LIMITS.maxBoardsPerRoom) {
-      return { ok: false, error: "房间棋盘数量已达上限", status: 409 };
+      return { ok: false, error: t("worker.roomBoardsLimit"), status: 409 };
     }
     this.insertBoard(name);
     this.broadcast({ t: "boards", boardState: this.boardState() });
@@ -346,7 +347,7 @@ export class RoomDO extends DurableObject<Env> {
     const err = this.requireOwner(userId);
     if (err) return err;
     const renamed = this.sql.exec(`UPDATE boards SET name = ? WHERE id = ? RETURNING id`, name, boardId);
-    if (!renamed.toArray().length) return { ok: false, error: "棋盘不存在", status: 404 };
+    if (!renamed.toArray().length) return { ok: false, error: t("worker.boardNotFound"), status: 404 };
     this.broadcast({ t: "boards", boardState: this.boardState() });
     return { ok: true };
   }
@@ -366,7 +367,7 @@ export class RoomDO extends DurableObject<Env> {
       this.setMeta("active_board_id", next);
       return next;
     });
-    if (activeId === null) return { ok: false, error: "棋盘不存在", status: 404 };
+    if (activeId === null) return { ok: false, error: t("worker.boardNotFound"), status: 404 };
     if (activeId !== this.activeBoardId) {
       this.selectBoard(activeId);
       this.lastPresence.clear();
@@ -381,7 +382,7 @@ export class RoomDO extends DurableObject<Env> {
     if (err) return err;
     if (boardId === this.activeBoardId) return { ok: true };
     if (!this.sql.exec(`SELECT id FROM boards WHERE id = ?`, boardId).toArray().length) {
-      return { ok: false, error: "棋盘不存在", status: 404 };
+      return { ok: false, error: t("worker.boardNotFound"), status: 404 };
     }
     this.setMeta("active_board_id", boardId);
     this.selectBoard(boardId);
@@ -423,8 +424,8 @@ export class RoomDO extends DurableObject<Env> {
     const dead = this.ensureAlive();
     if (dead) return dead;
     const isSelf = actorId === targetId;
-    if (!isSelf && this.room!.ownerId !== actorId) return { ok: false, error: "只有房主可以移出成员", status: 403 };
-    if (targetId === this.room!.ownerId) return { ok: false, error: "房主不能离开自己的房间", status: 400 };
+    if (!isSelf && this.room!.ownerId !== actorId) return { ok: false, error: t("worker.ownerOnlyKick"), status: 403 };
+    if (targetId === this.room!.ownerId) return { ok: false, error: t("worker.ownerCannotLeave"), status: 400 };
     this.ctx.storage.transactionSync(() => {
       this.sql.exec(`DELETE FROM members WHERE user_id = ?`, targetId);
       this.markIndexDirty(targetId);
@@ -441,9 +442,9 @@ export class RoomDO extends DurableObject<Env> {
   }
 
   async softDelete(userId: string, confirmName: string): Promise<RoomResult<{ purgeAt: number }>> {
-    if (!this.room) return { ok: false, error: "房间不存在", status: 404 };
-    if (this.room.ownerId !== userId) return { ok: false, error: "只有房主可以删除房间", status: 403 };
-    if (confirmName !== this.room.name) return { ok: false, error: "房间名不匹配", status: 400 };
+    if (!this.room) return { ok: false, error: t("worker.roomNotFound"), status: 404 };
+    if (this.room.ownerId !== userId) return { ok: false, error: t("worker.ownerOnlyDeleteRoom"), status: 403 };
+    if (confirmName !== this.room.name) return { ok: false, error: t("worker.roomNameMismatch"), status: 400 };
     if (this.purgeAt !== null) return { ok: true, purgeAt: this.purgeAt };
     const deletedAt = Date.now();
     const purgeAt = deletedAt + LIMITS.purgeDays * DAY;
@@ -452,9 +453,9 @@ export class RoomDO extends DurableObject<Env> {
   }
 
   async restoreRoom(userId: string): Promise<RoomResult> {
-    if (!this.room) return { ok: false, error: "房间不存在", status: 404 };
-    if (this.room.ownerId !== userId) return { ok: false, error: "只有房主可以恢复房间", status: 403 };
-    if (this.purgeAt && this.purgeAt <= Date.now()) return { ok: false, error: "房间已超过恢复期限", status: 404 };
+    if (!this.room) return { ok: false, error: t("worker.roomNotFound"), status: 404 };
+    if (this.room.ownerId !== userId) return { ok: false, error: t("worker.ownerOnlyRestoreRoom"), status: 403 };
+    if (this.purgeAt && this.purgeAt <= Date.now()) return { ok: false, error: t("worker.roomPurgeExpired"), status: 404 };
     if (this.deletedAt !== null) await this.setDeletion(null);
     return { ok: true };
   }
@@ -819,7 +820,7 @@ export class RoomDO extends DurableObject<Env> {
       .toArray()[0];
     if (dup) {
       if (dup.board_id === this.activeBoardId) this.send(ws, { t: "ack", opId, seq: dup.seq, line: JSON.parse(dup.line_json) });
-      else this.send(ws, { t: "reject", opId, reason: "BAD_STATE", message: "操作属于另一块棋盘" });
+      else this.send(ws, { t: "reject", opId, reason: "BAD_STATE", message: t("worker.opWrongBoard") });
       return;
     }
 
@@ -909,7 +910,7 @@ export class RoomDO extends DurableObject<Env> {
           text = norm.text;
         }
         if (cur.o === op.o && cur.x === op.x && cur.y === op.y && cur.text === text)
-          throw new Rejection("BAD_STATE", "诗句没有变化");
+          throw new Rejection("BAD_STATE", t("worker.lineUnchanged"));
         const geom = { text, o: op.o, x: op.x, y: op.y };
         check(geom, cur.id);
         return { ...cur, text, o: op.o, x: op.x, y: op.y, version: cur.version + 1, updatedAt: now };
@@ -922,7 +923,7 @@ export class RoomDO extends DurableObject<Env> {
         return { ...cur, deleted: true, version: cur.version + 1, updatedAt: now };
       }
       case "restore": {
-        if (this.lines.has(op.lineId)) throw new Rejection("BAD_STATE", "这句诗没有被删除");
+        if (this.lines.has(op.lineId)) throw new Rejection("BAD_STATE", t("worker.lineNotDeleted"));
         const row = this.sql.exec<LineRow>(`SELECT * FROM lines WHERE id = ? AND board_id = ?`, op.lineId, this.activeBoardId).toArray()[0];
         if (!row) throw new Rejection("NOT_FOUND");
         const cur = rowToLine(row);

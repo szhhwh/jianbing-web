@@ -1,5 +1,6 @@
 import { useEffect, useLayoutEffect, useMemo, useRef, useState } from "preact/hooks";
 import { LIMITS } from "../../shared/protocol";
+import { t } from "../../shared/i18n";
 import {
   boardImageSize, boardImageSizeError, downloadBoardImage, drawBoardImage, EXPORT_FORMATS, prepareBoardImage, supportedExportFormats,
   type BoardExportSnapshot, type ExportFormat,
@@ -52,7 +53,7 @@ export function BoardExportSheet({ snapshot, onClose }: { snapshot: BoardExportS
       drawBoardImage(canvas, board, { title: imageTitle, logo: imageLogo, showCount, dateLabel }, scale);
       await downloadBoardImage(canvas, imageTitle, format);
     } catch {
-      setError("当前浏览器无法生成这张图片，请切换文件格式或清晰度后重试。");
+      setError(t("export.downloadFailed"));
     } finally {
       canvas.width = canvas.height = 0;
       setBusy(false);
@@ -60,20 +61,20 @@ export function BoardExportSheet({ snapshot, onClose }: { snapshot: BoardExportS
   }
 
   return (
-    <Sheet title="导出盘面" className="board-export-sheet" onClose={onClose} closeDisabled={busy}>
+    <Sheet title={t("export.sheetTitle")} className="board-export-sheet" onClose={onClose} closeDisabled={busy}>
       <div class="board-export-layout">
-        <section class="board-export-preview" aria-label="图片预览">
+        <section class="board-export-preview" aria-label={t("export.previewAria")}>
           <div class="board-export-preview-bar">
-            <strong>完整盘面</strong>
+            <strong>{t("export.fullBoard")}</strong>
             <span>{size.width} × {size.height} px</span>
           </div>
           <div class="board-export-image">
-            <canvas ref={preview} role="img" aria-label={`完整盘面预览，${imageTitle}`} />
+            <canvas ref={preview} role="img" aria-label={t("export.previewCanvasAria", { title: imageTitle })} />
           </div>
         </section>
         <div class="board-export-settings">
           <div class="field">
-            <label for="board-export-title">图片标题</label>
+            <label for="board-export-title">{t("export.imageTitleLabel")}</label>
             <input
               id="board-export-title"
               class="input"
@@ -83,15 +84,15 @@ export function BoardExportSheet({ snapshot, onClose }: { snapshot: BoardExportS
               onInput={(event) => setTitle(event.currentTarget.value)}
             />
           </div>
-          <div class="board-export-checks" role="group" aria-label="附加信息">
+          <div class="board-export-checks" role="group" aria-label={t("export.extraInfoAria")}>
             <label><input type="checkbox" checked={showLogo && logo !== null} disabled={logo === null} onChange={() => setShowLogo(!showLogo)} />Logo</label>
-            <label><input type="checkbox" checked={showCount} onChange={() => setShowCount(!showCount)} />句数</label>
-            <label><input type="checkbox" checked={showDate} onChange={() => setShowDate(!showDate)} />日期</label>
+            <label><input type="checkbox" checked={showCount} onChange={() => setShowCount(!showCount)} />{t("export.lineCount")}</label>
+            <label><input type="checkbox" checked={showDate} onChange={() => setShowDate(!showDate)} />{t("export.date")}</label>
           </div>
-          {logo === null && <p class="hint">Logo 暂时无法加载。</p>}
+          {logo === null && <p class="hint">{t("export.logoUnavailable")}</p>}
           <div class="board-export-file-options">
             <div class="field">
-              <label for="board-export-format">文件格式</label>
+              <label for="board-export-format">{t("export.formatLabel")}</label>
               <select
                 id="board-export-format"
                 class="input"
@@ -102,23 +103,23 @@ export function BoardExportSheet({ snapshot, onClose }: { snapshot: BoardExportS
               </select>
             </div>
             <div class="field">
-              <label for="board-export-resolution">清晰度</label>
+              <label for="board-export-resolution">{t("export.resolutionLabel")}</label>
               <select
                 id="board-export-resolution"
                 class="input"
                 value={scale}
                 onChange={(event) => setScale(Number(event.currentTarget.value))}
               >
-                <option value={1}>标准</option>
-                <option value={1.5}>高清</option>
-                <option value={2}>超清</option>
+                <option value={1}>{t("export.resolutionStandard")}</option>
+                <option value={1.5}>{t("export.resolutionHigh")}</option>
+                <option value={2}>{t("export.resolutionUltra")}</option>
               </select>
             </div>
           </div>
           <p class="hint">{format.hint}</p>
           {(sizeError || error) && <p class="error" role="alert">{sizeError || error}</p>}
           <button class="btn primary block" disabled={busy || !!sizeError || (showLogo && logo === undefined)} onClick={download}>
-            {busy ? "正在生成图片…" : `下载 ${format.name}`}
+            {busy ? t("export.generating") : t("export.downloadFormat", { format: format.name })}
           </button>
         </div>
       </div>
