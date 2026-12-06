@@ -2,6 +2,7 @@ import { render } from "preact";
 import { useEffect, useRef, useState } from "preact/hooks";
 import type { Me } from "../shared/protocol";
 import { api, errMsg } from "./api";
+import { readHomeMode } from "./home-mode";
 import { usePwaUpdate } from "./pwa-update";
 import { navigate, safeNext, useLocation } from "./router";
 import { Toasts } from "./ui/Toast";
@@ -148,6 +149,11 @@ function App() {
       )}
     </>
   );
+}
+
+// PWA 从根路径启动，先恢复首页模式再挂载路由。
+if (location.pathname === "/" && readHomeMode() === "local") {
+  history.replaceState(history.state, "", `/guest${location.search}${location.hash}`);
 }
 
 render(

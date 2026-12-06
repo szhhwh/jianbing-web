@@ -1,8 +1,9 @@
-import { useEffect, useRef, useState } from "preact/hooks";
+import { useEffect, useLayoutEffect, useRef, useState } from "preact/hooks";
 import type { PwaUpdateState } from "../pwa-update";
 import { UpdateIndicator } from "../ui/UpdateIndicator";
 import { LIMITS, type Me, type RoomSummary } from "../../shared/protocol";
 import { api, errMsg } from "../api";
+import { writeHomeMode } from "../home-mode";
 import { navigate } from "../router";
 import { Sheet } from "../ui/Sheet";
 import { toast } from "../ui/Toast";
@@ -38,6 +39,10 @@ export function HomePage(props: {
 }) {
   const { user, local } = props;
   const [account, setAccount] = useState(false);
+
+  useLayoutEffect(() => {
+    writeHomeMode(local ? "local" : "online");
+  }, [local]);
 
   function pickMode(event: MouseEvent, path: string) {
     if (event.ctrlKey || event.metaKey || event.shiftKey || event.altKey) return;
