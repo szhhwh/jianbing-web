@@ -11,6 +11,7 @@ import { PoemSuggest, SuggestToggle, useSuggestPref } from "../room/PoemSuggest"
 import { RoomStore, reasonText } from "../room/store";
 import { trackViewportOcclusion } from "../room/viewport";
 import { navigate } from "../router";
+import { Icon } from "../ui/Icon";
 import { haptic } from "../ui/motion";
 import { Sheet } from "../ui/Sheet";
 import { toast } from "../ui/Toast";
@@ -432,7 +433,7 @@ function RoomView(props: {
 
       <div class="topbar" ref={topRef}>
         <button class="icon-btn" aria-label="返回" onClick={() => navigate(store.guest ? "/guest" : "/")}>
-          ←
+          <Icon name="back" />
         </button>
         {store.guest ? (
           <div class="room-title">
@@ -443,7 +444,8 @@ function RoomView(props: {
           <button class="room-title" onClick={() => props.online?.onPanel("list")} aria-haspopup="dialog">
             <div class="t">{room?.name ?? "　"}</div>
             <div class="s">
-              <span class="board-name">{boardName} ▾</span>
+              <span class="board-name">{boardName}</span>
+              <Icon name="chevronDown" size="xs" class="board-name-caret" />
               {status === "open" ? (
                 <>
                   <span key={`on-${onlineCount}`} class="bump">
@@ -468,7 +470,7 @@ function RoomView(props: {
           disabled={!store.undoStack.length || !store.connected || store.busy}
           onClick={() => store.undo()}
         >
-          ↶
+          <Icon name="undo" />
         </button>
         <button
           class="icon-btn spin-cw"
@@ -476,16 +478,16 @@ function RoomView(props: {
           disabled={!store.redoStack.length || !store.connected || store.busy}
           onClick={() => store.redo()}
         >
-          ↷
+          <Icon name="redo" />
         </button>
         <button class="icon-btn" aria-label="全览" onClick={() => boardRef.current?.fitAll()}>
-          ⤢
+          <Icon name="fit" />
         </button>
         <button class="icon-btn" aria-label="更多" aria-haspopup="dialog" onClick={() => {
           if (composerOpen) closeComposer();
           setMoreOpen(true);
         }}>
-          ⋯
+          <Icon name="more" />
         </button>
       </div>
 
@@ -500,10 +502,10 @@ function RoomView(props: {
 
       <div class="zoom-ctrl">
         <button aria-label="放大" onClick={() => boardRef.current?.zoomBy(1.35, undefined, undefined, true)}>
-          ＋
+          <Icon name="plus" />
         </button>
         <button aria-label="缩小" onClick={() => boardRef.current?.zoomBy(1 / 1.35, undefined, undefined, true)}>
-          －
+          <Icon name="minus" />
         </button>
       </div>
 
@@ -516,8 +518,8 @@ function RoomView(props: {
               </button>
             ) : (
               <>
-                <button aria-label="取消" onClick={cancelPending}>
-                  ✕
+                <button class="bar-icon" aria-label="取消" onClick={cancelPending}>
+                  <Icon name="close" />
                 </button>
                 <OrientSeg o={p.o} dark onPick={(a) => store.orientPending(a)} />
                 {p.align && p.align.indices.length > 1 && (
@@ -528,7 +530,12 @@ function RoomView(props: {
                   class={`go ${check && !check.ok ? "bad" : "ready"}`}
                   onClick={() => store.commitPending()}
                 >
-                  {check && !check.ok ? reasonText(check.reason!) : p.sourceId ? "✓ 放这里" : "✓ 落子"}
+                  {check && !check.ok ? reasonText(check.reason!) : (
+                    <>
+                      <Icon name="check" size="sm" />
+                      {p.sourceId ? "放这里" : "落子"}
+                    </>
+                  )}
                 </button>
               </>
             )}
@@ -553,7 +560,7 @@ function RoomView(props: {
                       store.pickUp(selLine, store.indexInLine(selLine, store.selected!.x, store.selected!.y));
                     }}
                   >
-                    <i>✥</i>移动
+                    <Icon name="move" />移动
                   </button>
                   <button
                     onClick={() =>
@@ -562,7 +569,7 @@ function RoomView(props: {
                       })
                     }
                   >
-                    <i>↻</i>{axisOf(selLine.o) === "h" ? "改竖排" : "改横排"}
+                    <Icon name="rotate" />{axisOf(selLine.o) === "h" ? "改竖排" : "改横排"}
                   </button>
                   <button
                     onClick={() =>
@@ -574,10 +581,10 @@ function RoomView(props: {
                       })
                     }
                   >
-                    <i>✎</i>改字
+                    <Icon name="edit" />改字
                   </button>
                   <button class="danger" onClick={() => deleteLine(selLine)}>
-                    <i>✕</i>删除
+                    <Icon name="trash" />删除
                   </button>
                 </>
               )}
@@ -591,7 +598,7 @@ function RoomView(props: {
                     openComposer({ kind: "align", x: store.selected!.x, y: store.selected!.y, ch: selCh, o });
                   }}
                 >
-                  <i>{selCh}</i>接字
+                  <i class="sel-char">{selCh}</i>接字
                 </button>
               )}
             </div>
@@ -615,8 +622,13 @@ function RoomView(props: {
                     ? `接「${target.ch}」字：句中须含有此字`
                     : `改字：「${target.original}」，位置不变`}
                 {target.kind !== "edit" && (
-                  <button onPointerDown={(e) => e.preventDefault()} onClick={() => setTarget(null)} aria-label="清除位置">
-                    ✕
+                  <button
+                    class="composer-target-clear"
+                    onPointerDown={(e) => e.preventDefault()}
+                    onClick={() => setTarget(null)}
+                    aria-label="清除位置"
+                  >
+                    <Icon name="close" size="sm" />
                   </button>
                 )}
               </div>
@@ -682,7 +694,17 @@ function RoomView(props: {
         ) : (
           !p && (
             <button class="composer-pill" key="pill" onClick={() => openComposer(null)}>
-              {store.canPlace || !room ? "✎ 写一句诗" : "房间已锁定"}
+              {store.canPlace || !room ? (
+                <>
+                  <Icon name="write" />
+                  写一句诗
+                </>
+              ) : (
+                <>
+                  <Icon name="lock" />
+                  房间已锁定
+                </>
+              )}
             </button>
           )
         )}
@@ -729,6 +751,7 @@ function RoomView(props: {
             setExportSnapshot({ title: exportTitle, lines: [...store.lines.values()], date: Date.now() });
             setMoreOpen(false);
           }}>
+            <Icon name="image" size="sm" />
             导出盘面
           </button>
           {!canExport && <p class="hint">落子后即可导出盘面。</p>}
@@ -737,6 +760,7 @@ function RoomView(props: {
               setMoreOpen(false);
               setSettings(true);
             }}>
+              <Icon name="settings" size="sm" />
               房间设置
             </button>
           )}

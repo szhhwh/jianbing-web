@@ -118,7 +118,7 @@ async function place(session, room, lines) {
 async function guestExport(session) {
   await browser(session, "open", new URL("/guest", base).href);
   await browser(session, "set", "device", "iPhone 14");
-  await click(session, "＋ 新建棋盘");
+  await click(session, "新建棋盘");
   await browser(session, "fill", "#board-name", "离线诗会");
   await click(session, "创建");
   await waitCount(session, 0);
@@ -126,12 +126,12 @@ async function guestExport(session) {
   assert.equal(await evaluate(session, `Array.from(document.querySelectorAll(".sheet button"))
     .find(button => button.textContent.trim() === "导出盘面")?.disabled`), true);
   await closeSheet(session);
-  await click(session, "✎ 写一句诗");
+  await click(session, "写一句诗");
   await browser(session, "fill", ".composer input", "春江潮水连海平");
   await click(session, "生成活字");
-  await click(session, "✓ 落子");
+  await click(session, "落子");
   await waitCount(session, 1);
-  await click(session, "✎ 写一句诗");
+  await click(session, "写一句诗");
   await browser(session, "fill", ".composer input", "白日依山尽");
   await click(session, "生成活字");
   await openExport(session);

@@ -2,6 +2,7 @@
 import { useEffect, useRef, useState } from "preact/hooks";
 import type { PoemSuggestion } from "../../shared/protocol";
 import { api, errMsg } from "../api";
+import { Icon } from "../ui/Icon";
 import { haptic } from "../ui/motion";
 import { suggestGuestPoems } from "./guest-poems";
 
@@ -45,14 +46,7 @@ export function SuggestToggle(props: { on: boolean; onChange: (on: boolean) => v
         props.onChange(!props.on);
       }}
     >
-      <svg class="sg-bulb" viewBox="0 0 32 32" aria-hidden="true">
-        <path class="sg-bulb-rays" d="M16 2v2.5M6 6l2 2m18-2-2 2M3 14h3m20 0h3" />
-        <path
-          class="sg-bulb-glass"
-          d="M13.5 21.5c0-3.5-3.5-4-3.5-8a6 6 0 1 1 12 0c0 4-3.5 4.5-3.5 8Z"
-        />
-        <path d="M13.5 25h5m-4 3h3" />
-      </svg>
+      <Icon name="bulb" class="sg-bulb" />
     </button>
   );
 }

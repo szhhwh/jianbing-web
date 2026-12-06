@@ -4,6 +4,7 @@ import { UpdateIndicator } from "../ui/UpdateIndicator";
 import { LIMITS, type Me, type RoomSummary } from "../../shared/protocol";
 import { api, errMsg } from "../api";
 import { navigate } from "../router";
+import { Icon } from "../ui/Icon";
 import { Sheet } from "../ui/Sheet";
 import { toast } from "../ui/Toast";
 import { LocalBoardsPanel } from "./LocalBoardsPage";
@@ -51,7 +52,8 @@ export function HomePage(props: {
         <h1>诗词摊煎饼</h1>
         {user && (
           <button class="btn ghost small" onClick={() => setAccount(true)}>
-            {user.username} ▾
+            {user.username}
+            <Icon name="chevronDown" size="xs" />
           </button>
         )}
       </div>
@@ -174,7 +176,8 @@ function RoomsPanel(props: { active: boolean; connection: ConnectionStatus; conn
   return (
     <>
       <button class="btn primary block" disabled={!ready} onClick={() => setCreating(true)}>
-        ＋ 新建房间
+        <Icon name="plus" size="sm" />
+        新建房间
       </button>
 
       <div class="tabs" role="tablist">
@@ -236,14 +239,17 @@ function RoomsPanel(props: { active: boolean; connection: ConnectionStatus; conn
                   {r.lineCount} 句 · {r.memberCount} 人 · {ago(r.lastActiveAt)}
                 </div>
               </div>
-              <span style={{ color: "var(--muted)" }}>›</span>
+              <Icon name="chevronRight" size="sm" class="room-card-chevron" />
             </button>
           ),
         )}
       </div>
 
       {ready && <details class="card rules" style={{ marginTop: 24, boxShadow: "none" }}>
-        <summary style={{ fontWeight: 600 }}>玩法说明</summary>
+        <summary>
+          <Icon name="chevronRight" size="sm" class="rules-caret" />
+          玩法说明
+        </summary>
         <p>· 在房间里输入一句诗，拖到盘面上放下。诗句可以横排或竖排。</p>
         <p>· 新句中的字可以和盘面上相同的字共用一格，横竖都行，也可以同时与多句、在多处重合；与不同的字重叠则不能放下。</p>
         <p>· 不允许与已有诗句完全重合，也不允许整句落在某一句之内。</p>

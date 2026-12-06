@@ -4,6 +4,7 @@ import { api, errMsg } from "../api";
 import { BoardDetails } from "../ui/BoardDetails";
 import { BoardManagementActions, BoardManagementSheet, type BoardManagementSelection } from "../ui/BoardManagementSheet";
 import { BoardNameForm } from "../ui/BoardNameForm";
+import { Icon } from "../ui/Icon";
 import { Sheet } from "../ui/Sheet";
 
 export function RoomBoardsSheet(props: {
@@ -100,7 +101,10 @@ export function RoomBoardsSheet(props: {
           </div>
           {error && <p class="error" role="alert">{error}</p>}
           {props.owner && !managing && props.state.boards.length < LIMITS.maxBoardsPerRoom && (
-            <button class="btn primary block room-add-board" disabled={switching} onClick={() => setCreating(true)}>＋ 新建棋盘</button>
+            <button class="btn primary block room-add-board" disabled={switching} onClick={() => setCreating(true)}>
+              <Icon name="plus" size="sm" />
+              新建棋盘
+            </button>
           )}
         </>
       )}
