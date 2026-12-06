@@ -1,8 +1,9 @@
 // 无限画布盘面：Canvas 渲染 + 相机 + 手势状态机 + 动效。
-import { axisOf, cellsOf, isReversed, charsOf, lineBounds, step, type Orientation } from "../../shared/rules";
+import { axisOf, cellKey, cellsOf, isReversed, charsOf, lineBounds, step, type Orientation } from "../../shared/rules";
 import type { Line } from "../../shared/protocol";
 import type { LineEvent, Pending, RoomStore } from "../room/store";
 import { clamp01, ease, haptic, reducedMotion } from "../ui/motion";
+import { BoardTiles, intersects, OVERVIEW_INK, TILE_SIZE, tileKey, type Bounds, type IndexedLine } from "./BoardTiles";
 
 export const CELL = 44;
 const LONG_PRESS_MS = 450;
@@ -10,6 +11,11 @@ const RING_DELAY = 140;
 const MOVE_TOL = 9;
 const MIN_Z = 0.2;
 const MAX_Z = 3;
+const GLYPH_SIZE = 14;
+const DENSE_GLYPH_SIZE = 20;
+const DENSE_CELL_COUNT = 1000;
+const CAMERA_QUIET_MS = 120;
+const OVERVIEW_MAX_DPR = 1.5;
 const FONT = '"Kaiti SC","STKaiti","KaiTi","BiauKai","TW-Kai","Noto Serif SC","Source Han Serif SC","Songti SC",serif';
 const M = reducedMotion ? 0 : 1; // 动效时长系数
 
@@ -66,6 +72,7 @@ interface LineAnim {
   kind: "appear" | "settle" | "move";
   start: number;
   from?: Array<{ x: number; y: number }>;
+  fromBounds?: Bounds;
 }
 
 function hashHue(s: string) {
@@ -92,6 +99,10 @@ export class Board {
   private ctx: CanvasRenderingContext2D;
   private raf = 0;
   private lastFrame = performance.now();
+  private tiles = new BoardTiles();
+  private lastCam = { ...this.cam };
+  private cameraQuietAt = 0;
+  private detailTimer: ReturnType<typeof setTimeout> | undefined;
 
   // 手势
   private pointers = new Map<number, { x: number; y: number }>();
@@ -158,6 +169,7 @@ export class Board {
     this.unsubs.forEach((u) => u());
     cancelAnimationFrame(this.raf);
     cancelAnimationFrame(this.autoRaf);
+    clearTimeout(this.detailTimer);
     if (this.camSaveTimer) {
       clearTimeout(this.camSaveTimer);
       this.saveCam();
@@ -176,6 +188,9 @@ export class Board {
   // ---------------- 诗句变化 → 动画 ----------------
 
   private onLineEvent({ prev, next, settle, by }: LineEvent) {
+    const replaced = this.syncTiles();
+    const fromBounds = replaced && prev ? lineBounds(prev) : this.tiles.get(next.id)?.bounds;
+    if (!replaced) this.tiles.update(next);
     const now = performance.now();
     const me = this.store.me?.userId;
     const other = by && by !== me;
@@ -189,12 +204,12 @@ export class Board {
       this.anims.set(next.id, { kind: "settle", start: now });
       this.ripples.push({ g: next, start: now });
     } else {
-      this.anims.set(next.id, { kind: "move", start: now, from: charCenters(prev) });
+      this.anims.set(next.id, { kind: "move", start: now, from: charCenters(prev), fromBounds });
     }
     if (!next.deleted) {
       // 新形成的交叉
-      for (const c of cellsOf(next)) {
-        const cell = this.store.grid.get(`${c.x},${c.y}`);
+      for (const c of this.tiles.get(next.id)!.cells) {
+        const cell = this.store.grid.get(c.key);
         if (cell && cell.ids.length > 1) this.cellRipples.push({ x: c.x, y: c.y, start: now + (settle ? 80 : 300) });
       }
     }
@@ -271,8 +286,6 @@ export class Board {
     this.dpr = Math.min(window.devicePixelRatio || 1, 3);
     this.w = r.width;
     this.h = r.height;
-    this.canvas.width = Math.round(r.width * this.dpr);
-    this.canvas.height = Math.round(r.height * this.dpr);
     this.render();
   }
 
@@ -639,6 +652,16 @@ export class Board {
 
   // ---------------- 渲染 ----------------
 
+  private syncTiles() {
+    if (!this.tiles.sync(this.store.lines)) return false;
+    this.anims.clear();
+    this.ghosts = [];
+    this.ripples = [];
+    this.cellRipples = [];
+    this.labels = [];
+    return true;
+  }
+
   requestRender() {
     if (this.raf) return;
     this.raf = requestAnimationFrame(() => {
@@ -674,6 +697,7 @@ export class Board {
   }
 
   private render() {
+    this.syncTiles();
     const now = performance.now();
     const dt = Math.min(64, now - this.lastFrame);
     this.lastFrame = now;
@@ -682,27 +706,45 @@ export class Board {
     const { ctx, cam, store } = this;
     const z = cam.z;
     const s = CELL * z;
-    ctx.setTransform(this.dpr, 0, 0, this.dpr, 0, 0);
-    ctx.fillStyle = COLORS.paper;
-    ctx.fillRect(0, 0, this.w, this.h);
-
+    if (cam.x !== this.lastCam.x || cam.y !== this.lastCam.y || z !== this.lastCam.z) {
+      this.lastCam = { ...cam };
+      this.cameraQuietAt = now + CAMERA_QUIET_MS;
+    }
     const tl = this.toWorld(0, 0);
     const br = this.toWorld(this.w, this.h);
     const cx0 = Math.floor(tl.x / CELL) - 1;
     const cy0 = Math.floor(tl.y / CELL) - 1;
     const cx1 = Math.ceil(br.x / CELL) + 1;
     const cy1 = Math.ceil(br.y / CELL) + 1;
+    const bounds = { x0: cx0, y0: cy0, x1: cx1, y1: cy1 };
+    const tiles = this.tiles.query(bounds);
+    const movingOverview = s >= GLYPH_SIZE && s <= DENSE_GLYPH_SIZE && now < this.cameraQuietAt &&
+      this.tiles.hasDenseView(tiles, bounds, DENSE_CELL_COUNT);
+    const overview = s < GLYPH_SIZE || movingOverview;
+    // 小方块概览用较低的像素密度，停下后汉字恢复设备像素密度。
+    const dpr = overview ? Math.min(this.dpr, OVERVIEW_MAX_DPR) : this.dpr;
+    const width = Math.round(this.w * dpr);
+    const height = Math.round(this.h * dpr);
+    if (this.canvas.width !== width || this.canvas.height !== height) {
+      this.canvas.width = width;
+      this.canvas.height = height;
+    }
+    ctx.setTransform(dpr, 0, 0, dpr, 0, 0);
+    ctx.fillStyle = COLORS.paper;
+    ctx.fillRect(0, 0, this.w, this.h);
+
+    if (movingOverview && this.detailTimer === undefined) {
+      this.detailTimer = setTimeout(() => {
+        this.detailTimer = undefined;
+        this.requestRender();
+      }, this.cameraQuietAt - now);
+    }
 
     this.drawGrid(s, cx0, cy0, cx1, cy1);
 
     const me = store.me?.userId;
     const pending = store.pending;
-    const visible: Line[] = [];
-    for (const l of store.lines.values()) {
-      const b = lineBounds(l);
-      if (b.x1 < cx0 || b.x0 > cx1 || b.y1 < cy0 || b.y0 > cy1) continue;
-      visible.push(l);
-    }
+    const visible = overview ? new Set<IndexedLine>() : this.tiles.visibleLines(tiles, bounds);
 
     // 动画进度
     const prog = new Map<string, { a: LineAnim; t: number }>();
@@ -723,9 +765,34 @@ export class Board {
 
     const heldLines = this.held ? store.linesAt(this.held.x, this.held.y).map((l) => l.id) : [];
     const selectedId = store.selected?.lineId;
+    const highlighted = new Set(heldLines);
+    if (selectedId) highlighted.add(selectedId);
+    if (overview) {
+      for (const id of highlighted) {
+        const entry = this.tiles.get(id);
+        if (entry && intersects(entry.bounds, bounds)) visible.add(entry);
+      }
+      const source = pending?.sourceId && this.tiles.get(pending.sourceId);
+      if (source && intersects(source.bounds, bounds)) visible.add(source);
+    }
+    for (const [id, { a }] of prog) {
+      const entry = this.tiles.get(id)!;
+      const to = entry.bounds;
+      const from = a.fromBounds;
+      // 字可能从视口外飞入，也可能在目标诗句离屏后仍可见。
+      const motion = from ? {
+        x0: Math.min(from.x0, to.x0),
+        y0: Math.min(from.y0, to.y0),
+        x1: Math.max(from.x1, to.x1),
+        y1: Math.max(from.y1, to.y1),
+      } : to;
+      if (intersects(motion, bounds)) visible.add(entry);
+    }
+    const drawLines = [...visible].sort((a, b) => a.order - b.order);
 
     // ---- 诗句底色胶囊 ----
-    for (const l of visible) {
+    for (const { line: l, bounds: box, cells } of drawLines) {
+      if (!intersects(box, bounds)) continue;
       const faded = pending?.sourceId === l.id;
       const pa = prog.get(l.id);
       let alpha = faded ? 0.22 : 1;
@@ -734,9 +801,9 @@ export class Board {
       ctx.globalAlpha = alpha;
       const mine = l.authorId === me;
       const hue = hashHue(l.authorId);
-      const hi = selectedId === l.id || heldLines.includes(l.id);
+      const hi = highlighted.has(l.id);
       ctx.fillStyle = hi ? `rgba(${COLORS.accent}, 0.16)` : mine ? COLORS.mine : `hsla(${hue}, 38%, 42%, 0.10)`;
-      this.capsule(l, 3 * z);
+      this.capsuleWorld(l.x * CELL, l.y * CELL, cells.length, l.o, 3 * z);
       ctx.fill();
       if (hi) {
         ctx.save();
@@ -790,22 +857,44 @@ export class Board {
     }
     ctx.globalAlpha = 1;
 
+    // 概览将静态字格合成到块图，活动字格按原动画单独绘制。
+    const hidden = new Map<string, Set<string>>();
+    if (overview) {
+      for (const { line, cells } of drawLines) {
+        const outlined = highlighted.has(line.id) && line.id !== pending?.sourceId;
+        for (const c of cells) {
+          const ids = store.grid.get(c.key)!.ids;
+          if (!outlined && !ids.every((id) => id === pending?.sourceId || prog.has(id))) continue;
+          const key = tileKey(c.x, c.y);
+          let set = hidden.get(key);
+          if (!set) hidden.set(key, set = new Set());
+          set.add(c.key);
+        }
+      }
+      const size = TILE_SIZE * s;
+      for (const tile of tiles) {
+        const p = this.toScreen(tile.x * CELL, tile.y * CELL);
+        const image = this.tiles.image(tile, hidden.get(cellKey(tile.x, tile.y)));
+        ctx.drawImage(image, p.x, p.y, size, size);
+      }
+    }
+
     // ---- 汉字 ----
     const drawn = new Set<string>();
-    for (const l of visible) {
+    ctx.font = `${Math.round(s * 0.66)}px ${FONT}`;
+    for (const { line: l, cells } of drawLines) {
       const faded = pending?.sourceId === l.id;
       const pa = prog.get(l.id);
-      const cells = cellsOf(l);
       cells.forEach((c, i) => {
-        const k = `${c.x},${c.y}`;
+        const k = c.key;
+        if (overview && !hidden.get(tileKey(c.x, c.y))?.has(k)) return;
         if (drawn.has(k)) return;
-        const cell = store.grid.get(k);
-        const others = cell ? cell.ids.filter((id) => id !== l.id) : [];
-        const shared = others.length > 0;
+        const ids = store.grid.get(k)!.ids;
+        const shared = ids.length > 1;
         // 被拿起的诗句：共享格仍由另一句正常绘制
         if (faded && shared) return;
         // 共享格若另一句没有动画，则按静态绘制，避免闪烁
-        const anim = pa && !others.some((id) => !prog.has(id)) ? pa : undefined;
+        const anim = pa && !ids.some((id) => id !== l.id && !prog.has(id)) ? pa : undefined;
         drawn.add(k);
         const cx = (c.x + 0.5) * CELL;
         const cy = (c.y + 0.5) * CELL;
@@ -833,9 +922,10 @@ export class Board {
             scale = 1 + 0.18 * Math.sin(lt * Math.PI);
           }
         }
-        if (s < 14) {
+        if (p.x < -s || p.x > this.w + s || p.y < -s || p.y > this.h + s) return;
+        if (s < GLYPH_SIZE) {
           ctx.globalAlpha = alpha;
-          ctx.fillStyle = "rgba(43,38,34,0.55)";
+          ctx.fillStyle = OVERVIEW_INK;
           ctx.fillRect(p.x - s * 0.3, p.y - s * 0.3, s * 0.6, s * 0.6);
           return;
         }
@@ -860,7 +950,6 @@ export class Board {
           ctx.stroke();
         }
         ctx.fillStyle = COLORS.ink;
-        ctx.font = `${Math.round(s * 0.66)}px ${FONT}`;
         this.drawChar(c.ch, p.x, p.y, s, scale);
       });
     }
