@@ -9,6 +9,7 @@ import { navigate } from "../router";
 import { BoardDetails } from "../ui/BoardDetails";
 import { BoardManagementActions, BoardManagementSheet, type BoardManagementSelection } from "../ui/BoardManagementSheet";
 import { BoardNameForm } from "../ui/BoardNameForm";
+import { Icon } from "../ui/Icon";
 import { Sheet } from "../ui/Sheet";
 
 export function LocalBoardsPanel() {
@@ -76,7 +77,10 @@ export function LocalBoardsPanel() {
         {managing ? (
           <h2>{t("boards.localTitle")}</h2>
         ) : (
-          <button class="btn primary" disabled={failed} onClick={() => setCreating(true)}>{t("boards.newBoardBtn")}</button>
+          <button class="btn primary" disabled={failed} onClick={() => setCreating(true)}>
+            <Icon name="plus" size="sm" />
+            {t("boards.newBoardBtn")}
+          </button>
         )}
         <button class="btn" disabled={!managing && (failed || !boards?.length)} onClick={() => setManaging(!managing)}>
           {managing ? t("common.done") : t("boards.manageBoards")}
@@ -95,7 +99,7 @@ export function LocalBoardsPanel() {
         ) : (
           <button class="room-card" key={board.id} onClick={() => open(board.id)}>
             <BoardDetails board={board} />
-            <span aria-hidden="true">›</span>
+            <Icon name="chevronRight" size="sm" class="room-card-chevron" />
           </button>
         ))}
       </div>

@@ -15,6 +15,25 @@
   --kai: "Kaiti SC", "STKaiti", "KaiTi", "BiauKai", "TW-Kai", "Noto Serif SC", "Source Han Serif SC", "Songti SC", serif;
   --safe-b: env(safe-area-inset-bottom, 0px);
   --safe-t: env(safe-area-inset-top, 0px);
+  /* 图标与触控区尺寸：手机默认，窄屏收紧，平板与桌面放大 */
+  --tap: 44px;
+  --icon-md: 22px;
+  --icon-sm: 18px;
+  --icon-xs: 16px;
+}
+@media (max-width: 350px) {
+  :root {
+    --tap: 40px;
+    --icon-md: 20px;
+  }
+}
+@media (min-width: 768px) {
+  :root {
+    --tap: 48px;
+    --icon-md: 24px;
+    --icon-sm: 20px;
+    --icon-xs: 18px;
+  }
 }
 
 * {
@@ -64,6 +83,37 @@ a {
   color: var(--accent);
 }
 
+/* 统一图标（client/ui/Icon.tsx）：线宽按尺寸微调，渲染后约 1.6–2px */
+.icon {
+  display: block;
+  flex: none;
+  width: var(--icon-md);
+  height: var(--icon-md);
+  fill: none;
+  stroke: currentColor;
+  stroke-width: 2;
+  stroke-linecap: round;
+  stroke-linejoin: round;
+  overflow: visible;
+}
+.icon-sm {
+  width: var(--icon-sm);
+  height: var(--icon-sm);
+  stroke-width: 2.2;
+}
+.icon-xs {
+  width: var(--icon-xs);
+  height: var(--icon-xs);
+  stroke-width: 2.4;
+}
+.icon .icon-fill {
+  fill: currentColor;
+  stroke: none;
+}
+.icon .icon-track {
+  opacity: 0.28;
+}
+
 .btn {
   display: inline-flex;
   align-items: center;
@@ -106,7 +156,7 @@ a {
   width: 100%;
 }
 .btn.small {
-  min-height: 34px;
+  min-height: 40px;
   padding: 0 12px;
   font-size: 14px;
   border-radius: 10px;
@@ -281,26 +331,10 @@ button.home-update-indicator:focus-visible {
     background: var(--paper-2);
   }
 }
-.home-update-icon {
-  width: 15px;
-  height: 15px;
-  flex: none;
-  fill: none;
-  stroke: currentColor;
-  stroke-width: 1.6;
-  stroke-linecap: round;
-  stroke-linejoin: round;
-}
-.home-update-refresh {
-  overflow: visible;
-}
 .home-update-dot {
   fill: #b37a36;
   stroke: var(--paper);
-  stroke-width: 0.9;
-}
-.home-update-track {
-  opacity: 0.28;
+  stroke-width: 1.2;
 }
 .home-update-spinner {
   animation: home-update-spin 1s linear infinite;
@@ -393,6 +427,9 @@ button.home-update-indicator:focus-visible {
   font-size: 24px;
   display: grid;
   place-items: center;
+}
+.room-card-chevron {
+  color: var(--muted);
 }
 .room-card .meta {
   flex: 1;
@@ -511,9 +548,8 @@ button.home-update-indicator:focus-visible {
   margin: 0 8px 10px auto;
 }
 .sheet-title .icon-btn {
-  margin: -8px -6px 0 0;
-  font-size: 16px;
-  color: var(--muted);
+  margin: -10px -10px 0 0;
+  color: var(--ink-2);
 }
 .backdrop.closing {
   animation: fade-out 0.2s ease forwards;
@@ -733,15 +769,16 @@ button.home-update-indicator:focus-visible {
   z-index: 10;
 }
 .icon-btn {
-  width: 40px;
-  height: 40px;
+  width: var(--tap);
+  height: var(--tap);
   flex: none;
+  padding: 0;
   border: 0;
   background: transparent;
-  border-radius: 10px;
+  border-radius: 12px;
   display: grid;
   place-items: center;
-  font-size: 19px;
+  color: var(--ink);
   touch-action: manipulation;
 }
 .icon-btn:active {
@@ -780,6 +817,12 @@ button.home-update-indicator:focus-visible {
   color: var(--ink-2);
   font-weight: 650;
 }
+.room-title .board-name-caret {
+  width: 14px;
+  height: 14px;
+  margin: 0 2px 0 -3px;
+  color: var(--ink-2);
+}
 .dot {
   width: 7px;
   height: 7px;
@@ -801,13 +844,17 @@ button.home-update-indicator:focus-visible {
   z-index: 5;
 }
 .zoom-ctrl button {
-  width: 40px;
-  height: 40px;
+  width: var(--tap);
+  height: var(--tap);
+  display: grid;
+  place-items: center;
+  padding: 0;
   border-radius: 12px;
   border: 1px solid var(--line);
   background: rgba(255, 253, 248, 0.92);
-  font-size: 20px;
+  color: var(--ink);
   box-shadow: 0 2px 8px rgba(0, 0, 0, 0.06);
+  touch-action: manipulation;
 }
 
 /* 底部输入栏 */
@@ -841,6 +888,11 @@ button.home-update-indicator:focus-visible {
   font-size: 18px;
   color: var(--ink-2);
 }
+.composer-pill .icon {
+  width: calc(var(--icon-md) + 2px);
+  height: calc(var(--icon-md) + 2px);
+  color: var(--accent);
+}
 .composer-panel {
   margin: 0 auto;
   display: flex;
@@ -871,11 +923,22 @@ button.home-update-indicator:focus-visible {
   padding: 4px 8px;
   margin-bottom: 8px;
 }
-.composer-target button {
+.composer-target-clear {
+  flex: none;
+  display: grid;
+  place-items: center;
+  width: 32px;
+  height: 32px;
+  margin: -6px -6px -6px auto;
+  padding: 0;
   border: 0;
+  border-radius: 8px;
   background: transparent;
-  margin-left: auto;
-  color: var(--muted);
+  color: var(--accent-2);
+  touch-action: manipulation;
+}
+.composer-target-clear:active {
+  background: rgba(181, 65, 44, 0.12);
 }
 .composer-row {
   display: flex;
@@ -903,8 +966,8 @@ button.home-update-indicator:focus-visible {
 .seg button {
   border: 0;
   background: transparent;
-  min-width: 36px;
-  height: 36px;
+  min-width: 40px;
+  height: 40px;
   border-radius: 8px;
   font-family: var(--kai);
   font-size: 17px;
@@ -1069,6 +1132,26 @@ button.home-update-indicator:focus-visible {
   color: var(--ink-2);
 }
 
+.rules summary {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  min-height: var(--tap);
+  margin: -10px 0;
+  font-weight: 600;
+  list-style: none;
+  cursor: pointer;
+}
+.rules summary::-webkit-details-marker {
+  display: none;
+}
+.rules-caret {
+  color: var(--muted);
+  transition: transform 0.2s ease;
+}
+.rules[open] .rules-caret {
+  transform: rotate(90deg);
+}
 .rules p {
   margin: 6px 0;
   font-size: 14px;
@@ -1135,11 +1218,14 @@ button.home-update-indicator:focus-visible {
 .icon-btn:active:not(:disabled) {
   transform: scale(0.86);
 }
-.spin-ccw:active:not(:disabled) {
-  transform: rotate(-40deg) scale(0.9);
+.icon-btn .icon {
+  transition: transform 0.2s cubic-bezier(0.3, 1.6, 0.5, 1);
 }
-.spin-cw:active:not(:disabled) {
-  transform: rotate(40deg) scale(0.9);
+.spin-ccw:active:not(:disabled) .icon {
+  transform: rotate(-40deg);
+}
+.spin-cw:active:not(:disabled) .icon {
+  transform: rotate(40deg);
 }
 
 /* 加载 */
@@ -1288,15 +1374,15 @@ button.home-update-indicator:focus-visible {
   position: absolute;
   top: 3px;
   left: 3px;
-  width: 36px;
-  height: 36px;
+  width: 40px;
+  height: 40px;
   border-radius: 8px;
   background: var(--card);
   box-shadow: 0 1px 4px rgba(0, 0, 0, 0.12);
   transition: transform 0.28s cubic-bezier(0.3, 1.4, 0.5, 1);
 }
 .seg-thumb.v {
-  transform: translateX(36px);
+  transform: translateX(40px);
 }
 .input.shake {
   animation: shake 0.42s cubic-bezier(0.36, 0.07, 0.19, 0.97);
@@ -1353,9 +1439,13 @@ button.home-update-indicator:focus-visible {
   padding: 5px;
 }
 .bar-inner button {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  gap: 5px;
   border: 0;
   min-width: 44px;
-  height: 42px;
+  height: 44px;
   padding: 0 12px;
   border-radius: 11px;
   background: rgba(255, 255, 255, 0.1);
@@ -1373,6 +1463,10 @@ button.home-update-indicator:focus-visible {
 }
 .bar-inner button:disabled {
   opacity: 0.75;
+}
+.pending-bar .bar-icon {
+  width: 44px;
+  padding: 0;
 }
 .pending-bar .go {
   font-weight: 600;
@@ -1438,9 +1532,9 @@ button.home-update-indicator:focus-visible {
   flex-direction: column;
   align-items: center;
   justify-content: center;
-  gap: 2px;
-  height: 54px;
-  min-width: 52px;
+  gap: 4px;
+  height: 58px;
+  min-width: 54px;
   padding: 0 6px;
   font-size: 12px;
   background: rgba(255, 255, 255, 0.06);
@@ -1464,9 +1558,13 @@ button.home-update-indicator:focus-visible {
     transform: translateY(6px);
   }
 }
-.sel-actions button i {
+.sel-actions .sel-char {
+  display: grid;
+  place-items: center;
+  width: var(--icon-md);
+  height: var(--icon-md);
   font-style: normal;
-  font-size: 19px;
+  font-size: var(--icon-md);
   line-height: 1;
   font-family: var(--kai);
 }
@@ -1502,10 +1600,9 @@ button.home-update-indicator:focus-visible {
   transform: translateX(48px);
 }
 .orient-seg .dir {
-  display: inline-block;
-  font-style: normal;
-  font-family: system-ui, sans-serif;
-  font-size: 12px;
+  display: inline-grid;
+  place-items: center;
+  overflow: hidden;
   width: 0;
   opacity: 0;
   transform: scale(0.4);
@@ -1514,8 +1611,13 @@ button.home-update-indicator:focus-visible {
     width 0.2s ease,
     transform 0.38s cubic-bezier(0.3, 1.5, 0.5, 1);
 }
+.orient-seg .dir .icon {
+  width: 14px;
+  height: 14px;
+  stroke-width: 2.6;
+}
 .orient-seg .dir.show {
-  width: 12px;
+  width: 14px;
   opacity: 0.75;
   transform: none;
 }
@@ -1532,7 +1634,7 @@ button.home-update-indicator:focus-visible {
 .bar-inner .orient-seg.dark button {
   width: 48px;
   min-width: 48px;
-  height: 36px;
+  height: 38px;
   padding: 0;
   background: transparent;
   color: rgba(255, 255, 255, 0.7);
@@ -1543,6 +1645,7 @@ button.home-update-indicator:focus-visible {
   color: #fff;
 }
 .bar-inner .orient-seg.dark .seg-thumb {
+  height: 38px;
   background: rgba(255, 255, 255, 0.2);
   box-shadow: none;
 }
@@ -1555,8 +1658,8 @@ button.home-update-indicator:focus-visible {
   flex: none;
   display: grid;
   place-items: center;
-  width: 42px;
-  height: 42px;
+  width: 46px;
+  height: 46px;
   padding: 0;
   border-radius: 10px;
   border: 1px solid var(--line);
@@ -1574,30 +1677,25 @@ button.home-update-indicator:focus-visible {
   border-color: rgba(181, 65, 44, 0.32);
 }
 .sg-bulb {
-  width: 28px;
-  height: 28px;
-  fill: none;
-  stroke: currentColor;
-  stroke-width: 1.8;
-  stroke-linecap: round;
-  stroke-linejoin: round;
+  width: calc(var(--icon-md) + 4px);
+  height: calc(var(--icon-md) + 4px);
 }
-.sg-bulb-rays {
+.sg-bulb .icon-bulb-rays {
   opacity: 0;
   transform: scale(0.6);
-  transform-origin: 16px 13.5px;
+  transform-origin: 12px 10px;
   transition: opacity 0.24s ease, transform 0.3s cubic-bezier(0.3, 1.4, 0.5, 1);
 }
-.sg-bulb-glass {
+.sg-bulb .icon-bulb-glass {
   fill: currentColor;
   fill-opacity: 0;
   transition: fill-opacity 0.24s ease;
 }
-.sg-toggle[aria-pressed="true"] .sg-bulb-rays {
+.sg-toggle[aria-pressed="true"] .icon-bulb-rays {
   opacity: 1;
   transform: scale(1);
 }
-.sg-toggle[aria-pressed="true"] .sg-bulb-glass {
+.sg-toggle[aria-pressed="true"] .icon-bulb-glass {
   fill-opacity: 0.18;
 }
 .suggest {

@@ -5,6 +5,7 @@ import { LIMITS, type Me, type RoomSummary } from "../../shared/protocol";
 import { t, zhCN } from "../../shared/i18n";
 import { api, errMsg } from "../api";
 import { navigate } from "../router";
+import { Icon } from "../ui/Icon";
 import { Sheet } from "../ui/Sheet";
 import { toast } from "../ui/Toast";
 import { LocalBoardsPanel } from "./LocalBoardsPage";
@@ -52,7 +53,8 @@ export function HomePage(props: {
         <h1>{t("app.name")}</h1>
         {user && (
           <button class="btn ghost small" onClick={() => setAccount(true)}>
-            {user.username} ▾
+            {user.username}
+            <Icon name="chevronDown" size="xs" />
           </button>
         )}
       </div>
@@ -175,6 +177,7 @@ function RoomsPanel(props: { active: boolean; connection: ConnectionStatus; conn
   return (
     <>
       <button class="btn primary block" disabled={!ready} onClick={() => setCreating(true)}>
+        <Icon name="plus" size="sm" />
         {t("home.createRoomBtn")}
       </button>
 
@@ -237,14 +240,17 @@ function RoomsPanel(props: { active: boolean; connection: ConnectionStatus; conn
                   {t("common.lineCount", { count: r.lineCount })} · {t("home.memberCount", { count: r.memberCount })} · {ago(r.lastActiveAt)}
                 </div>
               </div>
-              <span style={{ color: "var(--muted)" }}>›</span>
+              <Icon name="chevronRight" size="sm" class="room-card-chevron" />
             </button>
           ),
         )}
       </div>
 
       {ready && <details class="card rules" style={{ marginTop: 24, boxShadow: "none" }}>
-        <summary style={{ fontWeight: 600 }}>{t("home.rulesTitle")}</summary>
+        <summary>
+          <Icon name="chevronRight" size="sm" class="rules-caret" />
+          {t("home.rulesTitle")}
+        </summary>
         {zhCN.home.rules.map((line, i) => (
           <p key={i}>{line}</p>
         ))}
