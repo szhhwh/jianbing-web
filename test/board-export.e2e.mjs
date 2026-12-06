@@ -118,7 +118,7 @@ async function place(session, room, lines) {
 async function guestExport(session) {
   await browser(session, "open", new URL("/guest", base).href);
   await browser(session, "set", "device", "iPhone 14");
-  await click(session, "＋ 新建棋盘");
+  await click(session, "＋ 新建诗盘");
   await browser(session, "fill", "#board-name", "离线诗会");
   await click(session, "创建");
   await waitCount(session, 0);
