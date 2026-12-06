@@ -111,6 +111,7 @@ export function BoardExportSheet({ snapshot, onClose }: { snapshot: BoardExportS
               >
                 <option value={1}>标准</option>
                 <option value={1.5}>高清</option>
+                <option value={2}>超清</option>
               </select>
             </div>
           </div>

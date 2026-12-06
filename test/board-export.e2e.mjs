@@ -208,6 +208,8 @@ async function onlineExport(owner, member) {
   await waitCount(member, 5);
   await openExport(member);
   assert.deepEqual(await download(member, "latest-member.png", "image/png", [4952, 1512]), latest);
+  await browser(owner, "select", "#board-export-resolution", "2");
+  await download(owner, "latest-ultra.png", "image/png", [9904, 3024]);
   await closeSheet(owner);
   await place(member, room, [{ text: "黄河入海流", o: "h", x: 315, y: 21 }]);
   await waitCount(owner, 6);
@@ -216,6 +218,11 @@ async function onlineExport(owner, member) {
   await waitFor(owner, `document.querySelector(".board-export-settings button").disabled
     && document.querySelector(".board-export-settings [role=alert]")?.textContent.includes("WebP")`);
   await browser(owner, "select", "#board-export-format", "image/png");
+  await waitFor(owner, 'document.querySelector(".board-export-settings button:enabled")');
+  await browser(owner, "select", "#board-export-resolution", "2");
+  await waitFor(owner, `document.querySelector(".board-export-settings button").disabled
+    && document.querySelector(".board-export-settings [role=alert]")?.textContent.includes("图片尺寸过大")`);
+  await browser(owner, "select", "#board-export-resolution", "1");
   await waitFor(owner, 'document.querySelector(".board-export-settings button:enabled")');
   assert.doesNotMatch(await browser(owner, "errors"), /\S/);
 }
