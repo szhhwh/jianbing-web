@@ -467,6 +467,94 @@ a {
 .sheet-actions .btn {
   flex: 1;
 }
+.room-more-settings {
+  margin-top: 10px;
+}
+.sheet.board-export-sheet {
+  max-width: 880px;
+}
+.board-export-layout {
+  display: grid;
+  gap: 14px;
+}
+@media (min-width: 700px) {
+  .board-export-layout {
+    grid-template-columns: minmax(0, 1.8fr) minmax(232px, 1fr);
+    align-items: start;
+  }
+}
+.board-export-preview,
+.board-export-settings {
+  min-width: 0;
+  border: 1px solid var(--line);
+  border-radius: 12px;
+}
+.board-export-preview {
+  overflow: hidden;
+}
+.board-export-preview-bar {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  padding: 8px 12px;
+  font-size: 13px;
+}
+.board-export-preview-bar span {
+  color: var(--ink-2);
+  font-variant-numeric: tabular-nums;
+}
+.board-export-image {
+  display: flex;
+  justify-content: center;
+  align-items: center;
+  padding: 12px;
+  background: var(--paper-2);
+  border-top: 1px solid var(--line);
+}
+.board-export-image canvas {
+  display: block;
+  max-width: 100%;
+  max-height: min(44dvh, 430px);
+  box-shadow: 0 3px 12px rgba(60, 40, 20, 0.16);
+}
+.board-export-settings {
+  display: grid;
+  gap: 8px;
+  padding: 12px;
+}
+.board-export-settings .field,
+.board-export-settings p {
+  margin: 0;
+}
+.board-export-settings .input {
+  width: 100%;
+  min-width: 0;
+}
+.board-export-checks {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 8px 14px;
+}
+.board-export-checks label {
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+  min-height: 36px;
+  font-size: 14px;
+  cursor: pointer;
+}
+.board-export-checks input {
+  accent-color: var(--accent);
+  margin: 0;
+}
+.board-export-file-options {
+  display: grid;
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+  gap: 8px;
+  border-top: 1px solid var(--line);
+  padding-top: 10px;
+}
 @keyframes fade {
   from {
     opacity: 0;

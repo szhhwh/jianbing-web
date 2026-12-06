@@ -8,6 +8,8 @@
 
 首次联网打开正式站点，浏览器会缓存游戏和诗词库。之后断网也能打开站点，点「本地棋盘」进入列表。可以创建多个棋盘，各自的进度只保存在当前浏览器。恢复联网或登录账号都不会上传本地数据。清除网站数据会删除本地棋盘和离线缓存。
 
+联机和本地棋盘都可通过「更多 → 导出盘面」保存整张棋盘的图片，包含屏幕外已落子的诗句。图片标题默认使用棋盘名，可单独编辑。Logo、句数和日期可选，支持 PNG、JPEG 和浏览器可生成的 WebP。
+
 ## 技术栈
 
 - 前端：Vite + Preact + Canvas 2D（`client/`）
@@ -34,6 +36,18 @@ npm run typecheck
 TURNSTILE_SITE_KEY=1x00000000000000000000AA
 TURNSTILE_SECRET_KEY=1x0000000000000000000000000000000AA
 ```
+
+盘面导出端到端测试使用 `agent-browser` 和本地 Worker。配置上述测试密钥后，用独立目录初始化测试库并运行生产构建。
+
+```bash
+state=$(mktemp -d)
+npx wrangler d1 migrations apply jianbing --local --persist-to "$state"
+npx wrangler d1 migrations apply jianbing-poems --local --persist-to "$state"
+npm run build
+npx wrangler dev --local --config dist/jianbing/wrangler.json --port 4187 --persist-to "$state"
+```
+
+在另一终端运行 `npm run test:e2e:export`。测试会创建临时浏览器会话并把图片保存到输出中显示的临时目录。
 
 ## 部署
 

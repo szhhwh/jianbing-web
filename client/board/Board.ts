@@ -3,6 +3,7 @@ import { axisOf, cellsOf, isReversed, charsOf, lineBounds, step, type Orientatio
 import type { Line } from "../../shared/protocol";
 import type { LineEvent, Pending, RoomStore } from "../room/store";
 import { clamp01, ease, haptic, reducedMotion } from "../ui/motion";
+import { BOARD_FONT, hashHue } from "./appearance";
 
 export const CELL = 44;
 const LONG_PRESS_MS = 450;
@@ -10,7 +11,6 @@ const RING_DELAY = 140;
 const MOVE_TOL = 9;
 const MIN_Z = 0.2;
 const MAX_Z = 3;
-const FONT = '"Kaiti SC","STKaiti","KaiTi","BiauKai","TW-Kai","Noto Serif SC","Source Han Serif SC","Songti SC",serif';
 const M = reducedMotion ? 0 : 1; // 动效时长系数
 
 const DUR = {
@@ -66,12 +66,6 @@ interface LineAnim {
   kind: "appear" | "settle" | "move";
   start: number;
   from?: Array<{ x: number; y: number }>;
-}
-
-function hashHue(s: string) {
-  let h = 0;
-  for (let i = 0; i < s.length; i++) h = (h * 31 + s.charCodeAt(i)) >>> 0;
-  return h % 360;
 }
 
 const lerp = (a: number, b: number, t: number) => a + (b - a) * t;
@@ -779,7 +773,7 @@ export class Board {
       ctx.fillStyle = `rgba(120, 100, 80, 0.18)`;
       this.capsule(g.line, 3 * z + t * 6 * z);
       ctx.fill();
-      ctx.font = `${Math.round(s * 0.66)}px ${FONT}`;
+      ctx.font = `${Math.round(s * 0.66)}px ${BOARD_FONT}`;
       ctx.fillStyle = COLORS.ink;
       for (const c of cellsOf(g.line)) {
         if (store.grid.has(`${c.x},${c.y}`)) continue;
@@ -860,7 +854,7 @@ export class Board {
           ctx.stroke();
         }
         ctx.fillStyle = COLORS.ink;
-        ctx.font = `${Math.round(s * 0.66)}px ${FONT}`;
+        ctx.font = `${Math.round(s * 0.66)}px ${BOARD_FONT}`;
         this.drawChar(c.ch, p.x, p.y, s, scale);
       });
     }
@@ -1037,7 +1031,7 @@ export class Board {
       ctx.setLineDash([]);
       if (s >= 14) {
         ctx.fillStyle = COLORS.ink;
-        ctx.font = `${Math.round(s * 0.66)}px ${FONT}`;
+        ctx.font = `${Math.round(s * 0.66)}px ${BOARD_FONT}`;
         charsOf(d.text).forEach((ch, i) => {
           const p = this.toScreen(vis!.x + (dx * i + 0.5) * CELL, vis!.y + (dy * i + 0.5) * CELL);
           this.drawChar(ch, p.x, p.y, s, 1);
@@ -1157,7 +1151,7 @@ export class Board {
       ctx.setLineDash([]);
       if (s >= 12) {
         ctx.fillStyle = conflict ? COLORS.conflictInk : COLORS.ink;
-        ctx.font = `${Math.round(s * 0.66)}px ${FONT}`;
+        ctx.font = `${Math.round(s * 0.66)}px ${BOARD_FONT}`;
         ctx.textAlign = "center";
         ctx.textBaseline = "middle";
         this.drawChar(c.ch, cx, cy, s, scale);

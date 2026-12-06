@@ -4,6 +4,7 @@ import type { Line, RoomBoards } from "../../shared/protocol";
 import { axisOf, flipped, normalizeText, rotated, step, type Orientation } from "../../shared/rules";
 import { api, ApiError, errMsg } from "../api";
 import { Board, type CellInfo } from "../board/Board";
+import type { BoardExportSnapshot } from "../board/export";
 import { GUEST_BOARD_ID } from "../room/guest-board";
 import { ORIENT_LABEL, OrientSeg } from "../room/OrientSeg";
 import { PoemSuggest, SuggestToggle, useSuggestPref } from "../room/PoemSuggest";
@@ -11,7 +12,9 @@ import { RoomStore, reasonText } from "../room/store";
 import { trackViewportOcclusion } from "../room/viewport";
 import { navigate } from "../router";
 import { haptic } from "../ui/motion";
+import { Sheet } from "../ui/Sheet";
 import { toast } from "../ui/Toast";
+import { BoardExportSheet } from "./BoardExportSheet";
 import { RoomSettingsSheet } from "./RoomSettings";
 import { RoomBoardsSheet } from "./RoomBoardsSheet";
 
@@ -165,6 +168,8 @@ function RoomView(props: {
   const [orient, setOrient] = useState<Orientation>("h");
   const [inputErr, setInputErr] = useState("");
   const [settings, setSettings] = useState(false);
+  const [moreOpen, setMoreOpen] = useState(false);
+  const [exportSnapshot, setExportSnapshot] = useState<BoardExportSnapshot | null>(null);
   const [suggestOn, setSuggestOn] = useSuggestPref();
   const [hideSuggestFor, setHideSuggestFor] = useState("");
   const composerOpenRef = useRef(false);
@@ -411,15 +416,18 @@ function RoomView(props: {
   const check = store.pendingCheck;
   const room = store.room;
   const boardName = props.online?.boardState.boards.find((board) => board.id === store.boardId)?.name;
+  const exportTitle = store.guest ? store.guestBoardName : boardName;
+  const canExport = store.synced && !!exportTitle && store.lines.size > 0;
   const onlineCount = store.online.size;
   const status = store.status;
+  const visibleExport = status === "ended" ? null : exportSnapshot;
   const connecting = status === "connecting" || status === "reconnecting";
   const storageFailed = status === "storage-error";
   const selLine = store.selected ? store.lines.get(store.selected.lineId) : undefined;
   const selCh = store.selected ? store.grid.get(`${store.selected.x},${store.selected.y}`)?.ch : undefined;
 
   const roomView = (
-    <div class="room" ref={roomRef} inert={connecting || storageFailed}>
+    <div class="room" ref={roomRef} inert={connecting || storageFailed || (status === "open" && moreOpen) || !!visibleExport}>
       <canvas ref={canvasRef} class="board-canvas" />
 
       <div class="topbar" ref={topRef}>
@@ -473,11 +481,12 @@ function RoomView(props: {
         <button class="icon-btn" aria-label="全览" onClick={() => boardRef.current?.fitAll()}>
           ⤢
         </button>
-        {!store.guest && (
-          <button class="icon-btn" aria-label="房间设置" onClick={() => setSettings(true)}>
-            ⋯
-          </button>
-        )}
+        <button class="icon-btn" aria-label="更多" aria-haspopup="dialog" onClick={() => {
+          if (composerOpen) closeComposer();
+          setMoreOpen(true);
+        }}>
+          ⋯
+        </button>
       </div>
 
       {store.synced && store.lines.size === 0 && !p && (
@@ -713,7 +722,30 @@ function RoomView(props: {
   return (
     <>
       {roomView}
-      {(connecting || storageFailed) && (
+      {moreOpen && status === "open" && (
+        <Sheet title="更多" onClose={() => setMoreOpen(false)}>
+          <button class="btn block" disabled={!canExport} onClick={() => {
+            if (!canExport || !exportTitle) return;
+            setExportSnapshot({ title: exportTitle, lines: [...store.lines.values()], date: Date.now() });
+            setMoreOpen(false);
+          }}>
+            导出盘面
+          </button>
+          {!canExport && <p class="hint">落子后即可导出盘面。</p>}
+          {!store.guest && room && (
+            <button class="btn block room-more-settings" onClick={() => {
+              setMoreOpen(false);
+              setSettings(true);
+            }}>
+              房间设置
+            </button>
+          )}
+        </Sheet>
+      )}
+      {visibleExport && (
+        <BoardExportSheet snapshot={visibleExport} onClose={() => setExportSnapshot(null)} />
+      )}
+      {!visibleExport && (connecting || storageFailed) && (
         <div class="connection-screen">
           <div>
             {storageFailed ? (

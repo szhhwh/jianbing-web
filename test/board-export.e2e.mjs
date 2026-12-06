@@ -1,0 +1,207 @@
+import assert from "node:assert/strict";
+import { execFile as execFileCallback } from "node:child_process";
+import { randomUUID } from "node:crypto";
+import { mkdtemp, readFile } from "node:fs/promises";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
+import { promisify } from "node:util";
+
+const execFile = promisify(execFileCallback);
+const base = new URL(process.argv[2] ?? "http://127.0.0.1:4187");
+assert.ok(["localhost", "127.0.0.1", "[::1]"].includes(base.hostname), "Use a local Worker with Turnstile test keys");
+const output = await mkdtemp(join(tmpdir(), "jianbing-export-browser."));
+const runId = randomUUID().slice(0, 8);
+const sessions = ["guest", "owner", "member"].map((role) => `jianbing-export-${runId}-${role}`);
+const browser = async (session, ...command) => {
+  const { stdout } = await execFile("agent-browser", ["--session", session, ...command], { timeout: 30_000 });
+  return stdout.trim();
+};
+const evaluate = async (session, source) => {
+  const execution = execFile("agent-browser", ["--session", session, "--json", "eval", "--stdin"], { timeout: 30_000 });
+  execution.child.stdin.end(source);
+  const response = JSON.parse((await execution).stdout);
+  assert.ok(response.success, JSON.stringify(response));
+  return response.data.result;
+};
+const click = (session, name) => browser(session, "find", "role", "button", "click", "--name", name, "--exact");
+const waitFor = (session, condition) => browser(session, "wait", "--fn", condition);
+const waitCount = (session, count) => waitFor(
+  session,
+  `document.querySelector(".room-title .s")?.textContent.replace(/\\s+/g, "").includes("·${count}句")`,
+);
+const openExport = async (session) => {
+  await click(session, "更多");
+  await click(session, "导出盘面");
+  await waitFor(session, 'document.querySelector(".board-export-settings button:enabled")');
+};
+
+async function download(session, name, mime, targetSize) {
+  const target = join(output, name);
+  await browser(session, "download", ".board-export-settings button", target);
+  const raw = await readFile(target);
+  const encoded = {
+    "image/png": raw.subarray(0, 8).equals(Buffer.from([137, 80, 78, 71, 13, 10, 26, 10])),
+    "image/jpeg": raw.readUInt16BE(0) === 0xffd8,
+    "image/webp": raw.toString("ascii", 0, 4) === "RIFF" && raw.toString("ascii", 8, 12) === "WEBP",
+  };
+  assert.ok(encoded[mime], `Invalid ${mime} file`);
+  const size = await evaluate(session, `(async () => {
+    const image = new Image();
+    image.src = "data:${mime};base64,${raw.toString("base64")}";
+    await image.decode();
+    return [image.naturalWidth, image.naturalHeight];
+  })()`);
+  assert.equal(Math.max(...size), targetSize);
+  assert.equal(await browser(session, "get", "text", ".board-export-preview-bar span"), `${size[0]} × ${size[1]} px`);
+  return raw;
+}
+
+async function fixtureApi(session, path, body, method = body ? "POST" : "GET", expectedStatus = 200) {
+  const result = await evaluate(session, `(async () => {
+    const response = await fetch(${JSON.stringify(path)}, {
+      method: ${JSON.stringify(method)},
+      headers: {"Content-Type":"application/json"},
+      body: ${JSON.stringify(body === undefined ? undefined : JSON.stringify(body))},
+    });
+    const data = await response.json();
+    if (response.status !== ${expectedStatus}) throw new Error(\`HTTP \${response.status} \${data.error ?? ""}\`);
+    return data;
+  })()`);
+  return result;
+}
+
+async function place(session, room, lines) {
+  await evaluate(session, `new Promise((resolve, reject) => {
+    const socket = new WebSocket("ws://" + location.host + ${JSON.stringify(`${room}/ws?board=default`)});
+    const lines = ${JSON.stringify(lines)};
+    const timer = setTimeout(() => { socket.close(); reject(new Error("WebSocket fixture timeout")); }, 8000);
+    socket.addEventListener("open", () => socket.send(JSON.stringify({t:"hello", lastSeq:null})));
+    socket.addEventListener("message", ({data}) => {
+      const message = JSON.parse(data);
+      if (message.t === "reject") {
+        clearTimeout(timer);
+        socket.close();
+        reject(new Error(message.message));
+      }
+      if (message.t !== "welcome" && message.t !== "ack") return;
+      const line = lines.shift();
+      if (line) socket.send(JSON.stringify({t:"op", opId:crypto.randomUUID(), op:{kind:"place", ...line}}));
+      else {
+        clearTimeout(timer);
+        socket.close();
+        resolve(true);
+      }
+    });
+  })`);
+}
+
+async function guestExport(session) {
+  await browser(session, "open", new URL("/guest", base).href);
+  await browser(session, "set", "device", "iPhone 14");
+  await click(session, "＋ 新建棋盘");
+  await browser(session, "fill", "#board-name", "离线诗会");
+  await click(session, "创建");
+  await waitCount(session, 0);
+  await click(session, "更多");
+  assert.equal(await evaluate(session, `Array.from(document.querySelectorAll(".sheet button"))
+    .find(button => button.textContent.trim() === "导出盘面")?.disabled`), true);
+  await click(session, "关闭");
+  await waitFor(session, "!document.querySelector('.backdrop')");
+  await click(session, "✎ 写一句诗");
+  await browser(session, "fill", ".composer input", "春江潮水连海平");
+  await click(session, "生成活字");
+  await click(session, "✓ 落子");
+  await waitCount(session, 1);
+  await click(session, "✎ 写一句诗");
+  await browser(session, "fill", ".composer input", "白日依山尽");
+  await click(session, "生成活字");
+  await openExport(session);
+  assert.equal(await browser(session, "get", "value", "#board-export-title"), "离线诗会");
+  assert.equal(await evaluate(session, `document.documentElement.scrollWidth <= innerWidth
+    && !document.querySelector(".board-export-settings textarea")
+    && !document.querySelector(".board-export-settings").textContent.match(/署名|寄语/)`), true);
+  const pending = await download(session, "guest-pending.png", "image/png", 1600);
+  await click(session, "关闭");
+  await waitFor(session, "!document.querySelector('.backdrop')");
+  await click(session, "取消");
+  await openExport(session);
+  assert.deepEqual(await download(session, "guest-confirmed.png", "image/png", 1600), pending);
+  await waitFor(session, "navigator.serviceWorker.controller");
+  await browser(session, "set", "offline", "on");
+  await browser(session, "reload");
+  await waitCount(session, 1);
+  await openExport(session);
+  assert.equal(await browser(session, "is", "checked", ".board-export-checks label:first-child input"), "true");
+  await browser(session, "fill", "#board-export-title", "导出的图");
+  await browser(session, "uncheck", ".board-export-checks label:nth-child(1) input");
+  await browser(session, "uncheck", ".board-export-checks label:nth-child(2) input");
+  await browser(session, "check", ".board-export-checks label:nth-child(3) input");
+  await browser(session, "select", "#board-export-resolution", "2400");
+  await browser(session, "select", "#board-export-format", "image/jpeg");
+  await download(session, "guest-offline.jpg", "image/jpeg", 2400);
+  await browser(session, "select", "#board-export-format", "image/webp");
+  await download(session, "guest-offline.webp", "image/webp", 2400);
+  await click(session, "关闭");
+  await waitFor(session, "!document.querySelector('.backdrop')");
+  await openExport(session);
+  assert.equal(await browser(session, "get", "value", "#board-export-title"), "离线诗会");
+}
+
+async function onlineExport(owner, member) {
+  for (const [index, session] of [owner, member].entries()) {
+    await browser(session, "open", new URL("/guest", base).href);
+    await browser(session, "set", "viewport", "390", "844");
+    await fixtureApi(session, "/api/auth/register", {
+      username: `exp${index}_${runId}`, password: randomUUID(), turnstileToken: "XXXX.DUMMY.TOKEN.XXXX",
+    });
+  }
+  const { room: created } = await fixtureApi(owner, "/api/rooms", { name: "联机测试房间" });
+  const room = `/api/rooms/${created.id}`;
+  const { room: info } = await fixtureApi(owner, room);
+  await fixtureApi(owner, `${room}/boards/default`, { name: "江月小集" }, "PATCH");
+  await browser(owner, "open", new URL(`/r/${created.id}`, base).href);
+  await browser(member, "open", new URL(`/r/${created.id}?c=${info.inviteCode}`, base).href);
+  await click(member, "加入房间");
+  await waitCount(owner, 0);
+  await waitCount(member, 0);
+  await place(owner, room, [
+    { text: "春江潮水连海平", o: "h", x: -17, y: -2 },
+    { text: "海上明月共潮生", o: "v", x: -12, y: -2 },
+    { text: "月是故乡明", o: "hr", x: 17, y: 3 },
+    { text: "明月几时有", o: "vr", x: 13, y: 3 },
+  ]);
+  await waitCount(owner, 4);
+  await waitCount(member, 4);
+  await click(owner, "放大");
+  await click(owner, "放大");
+  await openExport(owner);
+  await openExport(member);
+  assert.equal(await browser(member, "get", "value", "#board-export-title"), "江月小集");
+  const initial = await download(owner, "owner.png", "image/png", 1600);
+  assert.deepEqual(await download(member, "member.png", "image/png", 1600), initial);
+  await place(member, room, [{ text: "大漠孤烟直", o: "h", x: 25, y: 4 }]);
+  assert.deepEqual(await download(owner, "frozen.png", "image/png", 1600), initial);
+  await click(owner, "关闭");
+  await waitFor(owner, "!document.querySelector('.backdrop')");
+  await waitCount(owner, 5);
+  await click(owner, "全览");
+  await openExport(owner);
+  const latest = await download(owner, "latest.png", "image/png", 1600);
+  assert.notDeepEqual(latest, initial);
+  await click(member, "关闭");
+  await waitFor(member, "!document.querySelector('.backdrop')");
+  await waitCount(member, 5);
+  await openExport(member);
+  assert.deepEqual(await download(member, "latest-member.png", "image/png", 1600), latest);
+  assert.doesNotMatch(await browser(owner, "errors"), /\S/);
+}
+
+try {
+  await guestExport(sessions[0]);
+  console.log("PASS guest export, pending exclusion, offline reload, PNG/JPEG/WebP");
+  await onlineExport(sessions[1], sessions[2]);
+  console.log("PASS member sync, offscreen layout, four directions, frozen export");
+  console.log(`Downloaded images: ${output}`);
+} finally {
+  await Promise.allSettled(sessions.map((session) => browser(session, "close")));
+}

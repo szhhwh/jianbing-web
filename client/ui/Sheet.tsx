@@ -8,6 +8,7 @@ export function Sheet(props: {
   title?: string;
   titleAction?: ComponentChildren;
   closeDisabled?: boolean;
+  className?: string;
   children: ComponentChildren;
 }) {
   const [closing, setClosing] = useState(false);
@@ -23,7 +24,7 @@ export function Sheet(props: {
   };
   return (
     <div ref={backdropRef} class={`backdrop ${closing ? "closing" : ""}`} onClick={(e) => e.target === e.currentTarget && close()}>
-      <div class="sheet" role="dialog" aria-label={props.title}>
+      <div class={props.className ? `sheet ${props.className}` : "sheet"} role="dialog" aria-label={props.title}>
         <div class="sheet-grip" />
         {props.title && (
           <div class="sheet-title">
