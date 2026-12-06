@@ -35,7 +35,7 @@ export function SuggestToggle(props: { on: boolean; onChange: (on: boolean) => v
   return (
     <button
       type="button"
-      class={`sg-toggle ${props.on ? "on" : ""}`}
+      class="sg-toggle"
       aria-pressed={props.on}
       aria-label="诗句提示"
       // 不抢输入框焦点，避免键盘收起
@@ -45,7 +45,14 @@ export function SuggestToggle(props: { on: boolean; onChange: (on: boolean) => v
         props.onChange(!props.on);
       }}
     >
-      <span class="sg-dot" />提示
+      <svg class="sg-bulb" viewBox="0 0 32 32" aria-hidden="true">
+        <path class="sg-bulb-rays" d="M16 2v2.5M6 6l2 2m18-2-2 2M3 14h3m20 0h3" />
+        <path
+          class="sg-bulb-glass"
+          d="M13.5 21.5c0-3.5-3.5-4-3.5-8a6 6 0 1 1 12 0c0 4-3.5 4.5-3.5 8Z"
+        />
+        <path d="M13.5 25h5m-4 3h3" />
+      </svg>
     </button>
   );
 }
