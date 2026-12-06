@@ -1,4 +1,6 @@
 import { useEffect, useRef, useState } from "preact/hooks";
+import type { PwaUpdateState } from "../pwa-update";
+import { UpdateIndicator } from "../ui/UpdateIndicator";
 import { LIMITS, type Me, type RoomSummary } from "../../shared/protocol";
 import { api, errMsg } from "../api";
 import { navigate } from "../router";
@@ -31,6 +33,8 @@ export function HomePage(props: {
   connectionError: string;
   onLogout: () => void;
   onRetry: () => void;
+  updateState: PwaUpdateState;
+  onUpdate: () => void;
 }) {
   const { user, local } = props;
   const [account, setAccount] = useState(false);
@@ -42,7 +46,7 @@ export function HomePage(props: {
   }
 
   return (
-    <main class="page">
+    <main class="page home-page">
       <div class="home-header">
         <h1>诗词摊煎饼</h1>
         {user && (
@@ -73,6 +77,7 @@ export function HomePage(props: {
         )}
       </section>
       {local && <LocalBoardsPanel />}
+      <UpdateIndicator state={props.updateState} onApply={props.onUpdate} />
       {user && account && (
         <AccountSheet
           user={user}

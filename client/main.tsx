@@ -2,6 +2,7 @@ import { render } from "preact";
 import { useEffect, useRef, useState } from "preact/hooks";
 import type { Me } from "../shared/protocol";
 import { api, errMsg } from "./api";
+import { usePwaUpdate } from "./pwa-update";
 import { navigate, safeNext, useLocation } from "./router";
 import { Toasts } from "./ui/Toast";
 import { AuthPage } from "./pages/AuthPage";
@@ -12,12 +13,6 @@ import "./styles.css";
 // 阻止 iOS Safari 双指缩放整个页面
 document.addEventListener("gesturestart", (e) => e.preventDefault());
 document.addEventListener("dblclick", (e) => e.preventDefault(), { passive: false });
-
-if (import.meta.env.PROD && "serviceWorker" in navigator) {
-  void navigator.serviceWorker.register("/sw.js").catch((error) => {
-    console.warn("无法缓存离线游戏", error);
-  });
-}
 
 function Redirect({ to }: { to: string }) {
   useEffect(() => navigate(to, true), [to]);
@@ -63,6 +58,7 @@ function StartPage({ status, retry }: { status: string; retry?: () => void }) {
 
 function App() {
   const loc = useLocation();
+  const pwaUpdate = usePwaUpdate();
   const local = loc.path === "/guest" || loc.path === "/guest/";
   const guestBoard = loc.path.match(/^\/guest\/([a-z0-9-]+)\/?$/);
   const online = !local && !guestBoard;
@@ -121,7 +117,18 @@ function App() {
   const retry = () => setAttempt((n) => n + 1);
   if (guestBoard) return <GuestPage key={guestBoard[1]} boardId={guestBoard[1]} />;
   if (loc.path === "/" || local) {
-    return <HomePage user={user} local={local} connection={connection} connectionError={connectionError} onLogout={() => setUser(null)} onRetry={retry} />;
+    return (
+      <HomePage
+        user={user}
+        local={local}
+        connection={connection}
+        connectionError={connectionError}
+        onLogout={() => setUser(null)}
+        onRetry={retry}
+        updateState={pwaUpdate.state}
+        onUpdate={pwaUpdate.apply}
+      />
+    );
   }
 
   return (

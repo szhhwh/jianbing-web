@@ -223,6 +223,12 @@ a {
   user-select: all;
 }
 
+.home-page {
+  display: flex;
+  flex-direction: column;
+  min-height: 100%;
+}
+
 .home-header {
   display: flex;
   align-items: center;
@@ -234,6 +240,73 @@ a {
   font-size: 26px;
   letter-spacing: 2px;
   margin: 0;
+}
+
+.home-update {
+  position: relative;
+  display: grid;
+  justify-items: center;
+  margin-top: auto;
+  color: #6e6255;
+}
+.home-update-announcement {
+  position: absolute;
+  width: 1px;
+  height: 1px;
+  overflow: hidden;
+  clip-path: inset(50%);
+  white-space: nowrap;
+}
+.home-update-indicator {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  gap: 6px;
+  min-width: 88px;
+  min-height: 44px;
+  margin-top: 10px;
+  padding: 0 10px;
+  border: 0;
+  border-radius: 8px;
+  background: transparent;
+  font-size: 12px;
+  touch-action: manipulation;
+}
+button.home-update-indicator:focus-visible {
+  outline: 2px solid currentColor;
+  outline-offset: 1px;
+}
+@media (hover: hover) {
+  button.home-update-indicator:hover {
+    background: var(--paper-2);
+  }
+}
+.home-update-icon {
+  width: 15px;
+  height: 15px;
+  flex: none;
+  fill: none;
+  stroke: currentColor;
+  stroke-width: 1.6;
+  stroke-linecap: round;
+  stroke-linejoin: round;
+}
+.home-update-refresh {
+  overflow: visible;
+}
+.home-update-dot {
+  fill: #b37a36;
+  stroke: var(--paper);
+  stroke-width: 0.9;
+}
+.home-update-track {
+  opacity: 0.28;
+}
+.home-update-spinner {
+  animation: home-update-spin 1s linear infinite;
+}
+@keyframes home-update-spin {
+  to { transform: rotate(1turn); }
 }
 
 .play-modes {
