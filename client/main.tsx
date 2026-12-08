@@ -104,6 +104,7 @@ function App() {
         local={route.mode === "local"}
         connection={connection}
         connectionError={connectionError}
+        onUserUpdated={(updated) => setUser((current) => current?.id === updated.id ? updated : current)}
         onLogout={() => setUser(null)}
         onRetry={retry}
         updateState={pwaUpdate.state}

@@ -2,8 +2,9 @@ import { useEffect, useLayoutEffect, useRef, useState } from "preact/hooks";
 import type { PwaUpdateState } from "../pwa-update";
 import { HomeFooter } from "../ui/HomeFooter";
 import { LIMITS, type Me, type RoomSummary } from "../../shared/protocol";
+import { getUsernameIssue, normalizeUsername, USERNAME_LENGTH } from "../../shared/username";
 import { t, zhCN } from "../../shared/i18n";
-import { api, errMsg } from "../api";
+import { api, ApiError, errMsg } from "../api";
 import { writeHomeMode } from "../home-mode";
 import { openPage, openPanel, routes, showHome, useRoute } from "../router";
 import { Icon } from "../ui/Icon";
@@ -34,6 +35,7 @@ export function HomePage(props: {
   local: boolean;
   connection: ConnectionStatus;
   connectionError: string;
+  onUserUpdated: (user: Me) => void;
   onLogout: () => void;
   onRetry: () => void;
   updateState: PwaUpdateState;
@@ -89,6 +91,9 @@ export function HomePage(props: {
           onLogout={props.onLogout}
           onLoggedOut={() => replacePanelWithPage(routes.auth("login"))}
         />
+      )}
+      {user && panel?.kind === "account-username" && (
+        <UsernameSheet user={user} onClose={closePanel} onSaved={props.onUserUpdated} />
       )}
     </main>
   );
@@ -371,6 +376,9 @@ function AccountSheet(props: {
     <Sheet title={props.user.username} onClose={props.onClose} closeDisabled={busy}>
       {props.view === "account" && (
         <div style={{ display: "flex", flexDirection: "column", gap: 10 }}>
+          <button class="btn block" disabled={busy} onClick={() => openPanel({ kind: "account-username" })}>
+            {t("home.changeUsername")}
+          </button>
           <button class="btn block" disabled={busy} onClick={() => openPanel({ kind: "account-password" })}>
             {t("home.changePassword")}
           </button>
@@ -451,6 +459,80 @@ function AccountSheet(props: {
             </div>
           </form>
         ))}
+    </Sheet>
+  );
+}
+
+function UsernameSheet(props: { user: Me; onClose: () => void; onSaved: (user: Me) => void }) {
+  const [name, setName] = useState(props.user.username);
+  const [requestError, setRequestError] = useState<{ message: string; duplicate: boolean }>();
+  const [busy, setBusy] = useState(false);
+  const [composing, setComposing] = useState(false);
+  const [blurred, setBlurred] = useState(false);
+  const username = normalizeUsername(name);
+  const issue = getUsernameIssue(username);
+  const validationError = issue && (username || blurred) ? t(`home.usernameErrors.${issue}`, USERNAME_LENGTH) : "";
+  const duplicateError = requestError?.duplicate ? requestError.message : "";
+  const fieldError = composing ? "" : validationError || duplicateError;
+  const canSave = !busy && !composing && !issue && username !== props.user.username && !requestError?.duplicate;
+
+  function updateName(value: string) {
+    setName(value);
+    setRequestError(undefined);
+  }
+
+  async function submit(e: Event) {
+    e.preventDefault();
+    if (!canSave) return;
+    setBusy(true);
+    setRequestError(undefined);
+    try {
+      const { user } = await api<{ user: Me }>("/api/me/username", { body: { username } });
+      props.onSaved(user);
+      toast(t("home.usernameChanged"));
+      props.onClose();
+    } catch (error) {
+      setRequestError({ message: errMsg(error), duplicate: error instanceof ApiError && error.status === 409 });
+    } finally {
+      setBusy(false);
+    }
+  }
+
+  return (
+    <Sheet title={t("home.changeUsername")} onClose={props.onClose} closeDisabled={busy}>
+      <form onSubmit={submit}>
+        <div class="field">
+          <label for="account-username">{t("home.newUsernameLabel")}</label>
+          <input
+            id="account-username"
+            class="input"
+            autocomplete="username"
+            autocapitalize="off"
+            spellcheck={false}
+            value={name}
+            onInput={(e) => updateName(e.currentTarget.value)}
+            onBlur={() => setBlurred(true)}
+            onCompositionStart={() => setComposing(true)}
+            onCompositionEnd={(e) => {
+              updateName(e.currentTarget.value);
+              setComposing(false);
+            }}
+            aria-invalid={fieldError ? true : undefined}
+            aria-describedby="account-username-feedback account-username-hint"
+            disabled={busy}
+            required
+          />
+          <span id="account-username-feedback" class={fieldError ? "hint field-error" : "hint"} aria-live="polite">
+            {fieldError || t("home.usernameRules", USERNAME_LENGTH)}
+          </span>
+        </div>
+        <p class="hint" id="account-username-hint">{t("home.changeUsernameHint")}</p>
+        {requestError && !requestError.duplicate && <div class="error" role="alert">{requestError.message}</div>}
+        <div class="sheet-actions">
+          <button type="button" class="btn" onClick={props.onClose} disabled={busy}>{t("common.back")}</button>
+          <button class="btn primary" disabled={!canSave}>{t(busy ? "common.saving" : "common.save")}</button>
+        </div>
+      </form>
     </Sheet>
   );
 }

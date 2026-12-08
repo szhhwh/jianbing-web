@@ -185,6 +185,9 @@ a {
   border-color: var(--accent);
   box-shadow: 0 0 0 3px rgba(181, 65, 44, 0.12);
 }
+.input[aria-invalid="true"] {
+  border-color: var(--danger);
+}
 .error {
   color: var(--danger);
   font-size: 14px;
@@ -193,6 +196,9 @@ a {
 .hint {
   color: var(--muted);
   font-size: 13px;
+}
+.field-error {
+  color: var(--danger);
 }
 
 /* ---------------- 页面 ---------------- */

@@ -36,7 +36,6 @@ import { d1Limit, nextD1Day } from "./d1";
 
 interface Attachment {
   userId: string;
-  username: string;
   boardId?: string;
 }
 
@@ -105,6 +104,7 @@ export class RoomDO extends DurableObject<Env> {
   private lastPresence = new Map<string, number>();
   private indexVersion = 0;
   private indexWrite = Promise.resolve(true);
+  private memberNameRefresh = Promise.resolve();
 
   constructor(ctx: DurableObjectState, env: Env) {
     super(ctx, env);
@@ -254,7 +254,7 @@ export class RoomDO extends DurableObject<Env> {
     return null;
   }
 
-  async listState(userId: string): Promise<Omit<RoomSummary, "lineCount" | "lastActiveAt"> | null> {
+  async listState(userId: string): Promise<Omit<RoomSummary, "ownerName" | "lineCount" | "lastActiveAt"> | null> {
     const room = this.room;
     const member = this.members.get(userId);
     if (!room || !member) return null;
@@ -264,7 +264,6 @@ export class RoomDO extends DurableObject<Env> {
       id: room.id,
       name: room.name,
       ownerId: room.ownerId,
-      ownerName: this.members.get(room.ownerId)!.username,
       role: member.role,
       memberCount: this.members.size,
       createdAt: room.createdAt,
@@ -274,10 +273,14 @@ export class RoomDO extends DurableObject<Env> {
   }
 
   async preview(code: string): Promise<RoomResult<{ name: string; ownerName: string; memberCount: number }>> {
+    if (this.room && !this.deletedAt && code === this.room.inviteCode) {
+      await this.refreshMemberNames(this.room.ownerId);
+    }
     const dead = this.ensureAlive();
     if (dead) return dead;
-    if (code !== this.room!.inviteCode) return { ok: false, error: t("worker.invalidInvite"), status: 403 };
-    return { ok: true, name: this.room!.name, ownerName: this.members.get(this.room!.ownerId)!.username, memberCount: this.members.size };
+    const room = this.room!;
+    if (code !== room.inviteCode) return { ok: false, error: t("worker.invalidInvite"), status: 403 };
+    return { ok: true, name: room.name, ownerName: this.members.get(room.ownerId)!.username, memberCount: this.members.size };
   }
 
   private boardState(): RoomBoards {
@@ -291,11 +294,42 @@ export class RoomDO extends DurableObject<Env> {
   }
 
   async info(userId: string): Promise<RoomResult<{ room: RoomSettings; role: Role; members: Member[]; boardState: RoomBoards }>> {
+    if (!this.deletedAt && this.members.has(userId)) await this.refreshMemberNames();
     const dead = this.ensureAlive();
     if (dead) return dead;
     const me = this.members.get(userId);
     if (!me) return { ok: false, error: t("worker.notRoomMember"), status: 403 };
     return { ok: true, room: this.room!, role: me.role, members: [...this.members.values()], boardState: this.boardState() };
+  }
+
+  async refreshOnlineMemberName(userId: string) {
+    if (!this.deletedAt && this.members.has(userId) && this.ctx.getWebSockets().length) {
+      await this.refreshMemberNames(userId);
+    }
+  }
+
+  private refreshMemberNames(userId?: string) {
+    // 依次刷新，避免并发读取时旧用户名覆盖新用户名。
+    this.memberNameRefresh = this.memberNameRefresh.then(async () => {
+      const ids = userId ? [userId] : [...this.members.keys()];
+      if (!ids.length) return;
+      const { results } = await this.env.DB.prepare(`SELECT id, username FROM users WHERE id IN (SELECT value FROM json_each(?))`)
+        .bind(JSON.stringify(ids))
+        .all<{ id: string; username: string }>();
+      const updated = results.flatMap(({ id, username }) => {
+        const member = this.members.get(id);
+        return member && member.username !== username ? [{ ...member, username }] : [];
+      });
+      if (!updated.length) return;
+      this.ctx.storage.transactionSync(() => {
+        for (const member of updated) this.saveMember(member);
+      });
+      for (const member of updated) this.members.set(member.userId, member);
+      this.broadcast({ t: "members", members: [...this.members.values()] });
+    }).catch((error) => {
+      console.warn("room member names refresh skipped", this.room?.id, error);
+    });
+    return this.memberNameRefresh;
   }
 
   async join(userId: string, username: string, code: string): Promise<RoomResult<{ role: Role } & IndexStatus>> {
@@ -630,12 +664,12 @@ export class RoomDO extends DurableObject<Env> {
   async fetch(request: Request): Promise<Response> {
     if (request.headers.get("Upgrade") !== "websocket") return new Response("Expected WebSocket", { status: 426 });
     const userId = request.headers.get("X-JB-User-Id") ?? "";
-    const username = decodeURIComponent(request.headers.get("X-JB-Username") ?? "");
+    if (!this.deletedAt && this.members.has(userId)) await this.refreshMemberNames();
     const boardId = new URL(request.url).searchParams.get("board") || FIRST_ROOM_BOARD.id;
     const pair = new WebSocketPair();
     const [client, server] = Object.values(pair);
     this.ctx.acceptWebSocket(server, [userId]);
-    server.serializeAttachment({ userId, username, boardId } satisfies Attachment);
+    server.serializeAttachment({ userId, boardId } satisfies Attachment);
 
     if (!this.room || this.deletedAt) {
       this.send(server, { t: "closed", reason: "deleted" });

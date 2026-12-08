@@ -1,6 +1,7 @@
 import { Hono, type Context } from "hono";
 import { getCookie, setCookie, deleteCookie } from "hono/cookie";
 import { LIMITS, type Me, type RoomSettings, type RoomSummary } from "../shared/protocol";
+import { getUsernameIssue, normalizeUsername } from "../shared/username";
 import { t } from "../shared/i18n";
 import {
   hashPassword,
@@ -22,7 +23,6 @@ type Ctx = Context<AppEnv>;
 const SESSION_COOKIE = "jb_session";
 const SESSION_TTL = 30 * 24 * 3600 * 1000;
 const DAY = 24 * 3600 * 1000;
-const USERNAME_RE = /^[\p{Script=Han}A-Za-z0-9_]{2,16}$/u;
 
 const app = new Hono<AppEnv>();
 
@@ -185,9 +185,9 @@ async function verifyTurnstile(c: Ctx, token: string) {
 
 app.post("/api/auth/register", async (c) => {
   const body = await readJson(c);
-  const username = str(body.username).normalize("NFC").trim();
+  const username = normalizeUsername(str(body.username));
   const password = str(body.password);
-  if (!USERNAME_RE.test(username)) return c.json({ error: t("worker.invalidUsername") }, 400);
+  if (getUsernameIssue(username)) return c.json({ error: t("worker.invalidUsername") }, 400);
   const pwErr = validatePassword(password);
   if (pwErr) return c.json({ error: pwErr }, 400);
   if (!(await rateLimit(c, `reg:${clientIp(c)}`, 10, 3600_000)))
@@ -221,9 +221,8 @@ app.post("/api/auth/register", async (c) => {
 
 app.post("/api/auth/login", async (c) => {
   const body = await readJson(c);
-  const username = str(body.username).normalize("NFC").trim();
   const password = str(body.password);
-  const key = username.toLowerCase();
+  const key = normalizeUsername(str(body.username)).toLowerCase();
   if (!(await rateLimit(c, `login:${clientIp(c)}:${key}`, 10, 600_000)))
     return c.json({ error: t("worker.tooManyAttemptsWait") }, 429);
   const challengeError = await verifyTurnstile(c, str(body.turnstileToken));
@@ -252,7 +251,7 @@ app.post("/api/auth/logout", async (c) => {
 
 app.post("/api/auth/recover", async (c) => {
   const body = await readJson(c);
-  const key = str(body.username).normalize("NFC").trim().toLowerCase();
+  const key = normalizeUsername(str(body.username)).toLowerCase();
   const code = normalizeRecoveryCode(str(body.recoveryCode));
   const password = str(body.newPassword);
   const pwErr = validatePassword(password);
@@ -284,6 +283,27 @@ app.post("/api/auth/recover", async (c) => {
 app.get("/api/me", async (c) => {
   const user = await currentUser(c);
   return c.json({ user });
+});
+
+app.post("/api/me/username", requireUser, async (c) => {
+  const { id } = c.get("user");
+  const body = await readJson(c);
+  const username = normalizeUsername(str(body.username));
+  if (getUsernameIssue(username)) return c.json({ error: t("worker.invalidUsername") }, 400);
+
+  try {
+    await c.env.DB.prepare(`UPDATE users SET username = ?, username_key = ? WHERE id = ?`)
+      .bind(username, username.toLowerCase(), id)
+      .run();
+  } catch (error) {
+    if (usernameConflict(error)) return c.json({ error: t("worker.usernameTaken") }, 409);
+    throw error;
+  }
+
+  c.executionCtx.waitUntil(refreshRoomMemberNames(c.env, id).catch((error) => {
+    console.warn("room member name refresh deferred", id, error);
+  }));
+  return c.json({ user: { id, username } });
 });
 
 app.post("/api/me/password", requireUser, async (c) => {
@@ -333,12 +353,27 @@ function roomStub(env: Env, roomId: string) {
   return env.ROOM.get(env.ROOM.idFromName(roomId));
 }
 
+async function refreshRoomMemberNames(env: Env, userId: string) {
+  const rooms = await env.DB.prepare(
+    `SELECT id FROM rooms WHERE owner_id = ?
+     UNION SELECT room_id AS id FROM room_members WHERE user_id = ?`,
+  ).bind(userId, userId).all<{ id: string }>();
+  await Promise.all(rooms.results.map(async ({ id }) => {
+    try {
+      await roomStub(env, id).refreshOnlineMemberName(userId);
+    } catch (error) {
+      console.warn("room member name refresh deferred", id, userId, error);
+    }
+  }));
+}
+
 function indexNotice(indexPending?: boolean) {
   return indexPending ? { warning: t("worker.roomIndexSyncPending") } : {};
 }
 
 type RoomCandidate = {
   id: string;
+  owner_name: string;
   line_count: number;
   last_active_at: number;
 };
@@ -358,10 +393,13 @@ app.get("/api/rooms", requireUser, async (c) => {
   const me = c.get("user");
   const [owned, joined] = await c.env.DB.batch<RoomCandidate>([
     c.env.DB.prepare(
-      `SELECT id, line_count, last_active_at FROM rooms WHERE owner_id = ? ORDER BY last_active_at DESC`,
+      `SELECT r.id, u.username AS owner_name, r.line_count, r.last_active_at
+       FROM rooms r JOIN users u ON u.id = r.owner_id
+       WHERE r.owner_id = ? ORDER BY r.last_active_at DESC`,
     ).bind(me.id),
     c.env.DB.prepare(
-      `SELECT r.id, r.line_count, r.last_active_at FROM room_members m JOIN rooms r ON r.id = m.room_id
+      `SELECT r.id, u.username AS owner_name, r.line_count, r.last_active_at
+       FROM room_members m JOIN rooms r ON r.id = m.room_id JOIN users u ON u.id = r.owner_id
        WHERE m.user_id = ? AND r.owner_id != ? ORDER BY m.last_visit_at DESC`,
     ).bind(me.id, me.id),
   ]);
@@ -371,9 +409,9 @@ app.get("/api/rooms", requireUser, async (c) => {
     const states = await readRoomListStates(c.env, me.id, candidates);
     for (const [index, state] of states.entries()) {
       if (!state) continue;
-      const { line_count, last_active_at } = candidates[index];
+      const { owner_name, line_count, last_active_at } = candidates[index];
       const group = state.deletedAt !== null ? "deleted" : state.role === "owner" ? "owned" : "joined";
-      lists[group].push({ ...state, lineCount: line_count, lastActiveAt: last_active_at });
+      lists[group].push({ ...state, ownerName: owner_name, lineCount: line_count, lastActiveAt: last_active_at });
     }
   } catch (error) {
     console.error("room list state unavailable", error);
@@ -591,7 +629,6 @@ app.get("/api/rooms/:id/ws", async (c) => {
   if (!user) return c.json({ error: t("worker.loginRequired") }, 401);
   const req = new Request(c.req.raw);
   req.headers.set("X-JB-User-Id", user.id);
-  req.headers.set("X-JB-Username", encodeURIComponent(user.username));
   return roomStub(c.env, id).fetch(req);
 });
 

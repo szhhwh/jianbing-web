@@ -149,6 +149,46 @@ describe("账号", () => {
     expect(r.status).toBe(409);
   });
 
+  it("修改用户名沿用注册规则，现有会话、登录和恢复码使用新名称", async () => {
+    const user = await newUser();
+    const other = await newUser();
+    const password = "password123";
+    const login = (username: string) => api("/api/auth/login", { body: { username, password, turnstileToken } });
+    const secondSession = await login(user.username);
+    const rename = (username: string, cookie?: string) => api("/api/me/username", { body: { username }, cookie });
+
+    expect((await rename("春日诗友")).status).toBe(401);
+    expect((await rename("不合 规则", user.cookie)).status).toBe(400);
+    expect((await rename(other.username.toUpperCase(), user.cookie)).status).toBe(409);
+    expect((await api("/api/me", { cookie: user.cookie })).data.user).toEqual({ id: user.id, username: user.username });
+
+    const username = `𠮷${user.username.padEnd(15, "诗")}`;
+    expect((await rename(`${username}诗`, user.cookie)).status).toBe(400);
+    const updated = { id: user.id, username };
+    expect(await rename(` ${username} `, user.cookie)).toMatchObject({ status: 200, data: { user: updated } });
+    expect((await api("/api/me", { cookie: secondSession.cookie })).data.user).toEqual(updated);
+    expect((await login(user.username)).status).toBe(401);
+    expect((await login(username)).data.user).toEqual(updated);
+    expect((await api("/api/auth/recover", {
+      body: { username, recoveryCode: user.recoveryCode, newPassword: "springpoems2026" },
+    })).data.user).toEqual(updated);
+  });
+
+  it("并发抢占同一用户名只允许一个账号成功，账号可以只修改大小写", async () => {
+    const first = await newUser();
+    const second = await newUser();
+    const username = `Renamed_${n}`;
+    const rename = (cookie: string, name: string) => api("/api/me/username", { cookie, body: { username: name } });
+    const responses = await Promise.all([rename(first.cookie, username), rename(second.cookie, username.toLowerCase())]);
+    expect(responses.map(({ status }) => status).sort()).toEqual([200, 409]);
+
+    const winner = responses[0].status === 200 ? first : second;
+    expect(await rename(winner.cookie, username.toUpperCase())).toMatchObject({
+      status: 200,
+      data: { user: { id: winner.id, username: username.toUpperCase() } },
+    });
+  });
+
   it("跨站请求被拒", async () => {
     const res = await exports.default.fetch(`${BASE}/api/auth/logout`, {
       method: "POST",
@@ -156,6 +196,43 @@ describe("账号", () => {
     });
     expect(res.status).toBe(403);
   });
+});
+
+it("用户名同步到现有房间、邀请预览和在线成员，原诗句保留作者身份", async () => {
+  const { owner, roomId, invite } = await setupRoom();
+  const guest = await newUser();
+  const path = `/api/rooms/${roomId}`;
+  expect((await api(`${path}/join`, { cookie: guest.cookie, body: { code: invite } })).status).toBe(200);
+  const a = await connect(roomId, owner.cookie);
+  const b = await connect(roomId, guest.cookie);
+  try {
+    await a.next("welcome");
+    await b.next("welcome");
+    a.send({ t: "op", opId: "place-before-rename", op: { kind: "place", text: "春眠不觉晓", o: "h", x: 0, y: 0 } });
+    await a.next("ack");
+
+    const rename = await api("/api/me/username", { cookie: owner.cookie, body: { username: `新房主${n}` } });
+    expect(rename.status).toBe(200);
+    const member = { userId: owner.id, username: rename.data.user.username, role: "owner" };
+    for (const client of [a, b]) {
+      const message = await client.next("members");
+      expect(message.members).toContainEqual(expect.objectContaining(member));
+    }
+    expect((await api(`${path}/preview?c=${invite}`, { cookie: guest.cookie })).data.ownerName).toBe(member.username);
+    expect((await api("/api/rooms", { cookie: guest.cookie })).data.joined).toMatchObject([{ id: roomId, ownerName: member.username }]);
+
+    const again = await connect(roomId, guest.cookie);
+    try {
+      const snapshot = await again.next("welcome");
+      expect(snapshot.members).toContainEqual(expect.objectContaining(member));
+      expect(snapshot.lines).toMatchObject([{ text: "春眠不觉晓", authorId: owner.id }]);
+    } finally {
+      again.ws.close();
+    }
+  } finally {
+    a.ws.close();
+    b.ws.close();
+  }
 });
 
 describe("D1 配额耗尽", () => {
