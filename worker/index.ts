@@ -14,6 +14,7 @@ import {
 } from "./util";
 import { hanChars, SUGGEST_REV, suggestPoems } from "./poems";
 import { d1Limit, nextD1Day, usernameConflict } from "./d1";
+import { readUsernames } from "./usernames";
 
 export { RoomDO } from "./room-do";
 
@@ -474,7 +475,14 @@ app.get("/api/rooms/:id/preview", requireUser, async (c) => {
   if (!ROOM_ID_RE.test(id)) return c.json({ error: t("worker.roomNotFound") }, 404);
   const r = await roomStub(c.env, id).preview(c.req.query("c") ?? "");
   if (!r.ok) return c.json({ error: r.error }, r.status as 403);
-  return c.json({ name: r.name, memberCount: r.memberCount, ownerName: r.ownerName });
+  let ownerName = r.owner.username;
+  try {
+    const [owner] = await readUsernames(c.env.DB, [r.owner.userId]);
+    ownerName = owner?.username ?? ownerName;
+  } catch (error) {
+    console.warn("invite owner name lookup skipped", id, error);
+  }
+  return c.json({ name: r.name, memberCount: r.memberCount, ownerName });
 });
 
 app.post("/api/rooms/:id/join", requireUser, async (c) => {

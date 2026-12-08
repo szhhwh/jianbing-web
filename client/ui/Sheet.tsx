@@ -1,7 +1,6 @@
 import type { ComponentChildren } from "preact";
-import { useEffect, useRef, useState } from "preact/hooks";
+import { useEffect, useLayoutEffect, useRef, useState } from "preact/hooks";
 import { trackViewportOcclusion } from "../room/viewport";
-import { useRoute } from "../router";
 import { t } from "../../shared/i18n";
 import { Icon } from "./Icon";
 
@@ -11,29 +10,43 @@ export function Sheet(props: {
   title?: string;
   titleAction?: ComponentChildren;
   closeDisabled?: boolean;
+  animateEntry?: boolean;
+  animateExit?: boolean;
   className?: string;
   children: ComponentChildren;
 }) {
-  const { returningToPanel } = useRoute();
-  const [animateEntry] = useState(!returningToPanel);
-  const [closing, setClosing] = useState(false);
+  const [animateEntry] = useState(props.animateEntry ?? true);
+  const [finishClose, setFinishClose] = useState<() => void>();
   const backdropRef = useRef<HTMLDivElement>(null);
+  const sheetRef = useRef<HTMLDivElement>(null);
   useEffect(() => {
     const backdrop = backdropRef.current!;
     return trackViewportOcclusion(backdrop, backdrop);
   }, []);
+  useLayoutEffect(() => {
+    if (!finishClose) return;
+    const animations = [
+      ...(backdropRef.current?.getAnimations?.() ?? []),
+      ...(sheetRef.current?.getAnimations?.() ?? []),
+    ];
+    let mounted = true;
+    void Promise.allSettled(animations.map((animation) => animation.finished)).then(() => {
+      if (mounted) finishClose();
+    });
+    return () => { mounted = false; };
+  }, [finishClose]);
   const close = () => {
-    if (closing || props.closeDisabled) return;
-    setClosing(true);
-    setTimeout(props.onClose, 200);
+    if (finishClose || props.closeDisabled) return;
+    if (props.animateExit === false) props.onClose();
+    else setFinishClose(() => props.onClose);
   };
   return (
     <div
       ref={backdropRef}
-      class={`backdrop${animateEntry ? " entering" : ""}${closing ? " closing" : ""}`}
+      class={`backdrop${animateEntry ? " entering" : ""}${finishClose ? " closing" : ""}`}
       onClick={(e) => e.target === e.currentTarget && close()}
     >
-      <div class={props.className ? `sheet ${props.className}` : "sheet"} role="dialog" aria-label={props.title}>
+      <div ref={sheetRef} class={props.className ? `sheet ${props.className}` : "sheet"} role="dialog" aria-label={props.title} inert={!!finishClose}>
         <div class="sheet-grip" />
         {props.title && (
           <div class="sheet-title">

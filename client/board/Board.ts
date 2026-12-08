@@ -88,7 +88,7 @@ export class Board {
   w = 0;
   h = 0;
   /** 屏幕上被顶栏、底栏遮挡的高度 */
-  insets = { top: 56, bottom: 72 };
+  insets = { top: 0, bottom: 0 };
 
   private dpr = 1;
   private ctx: CanvasRenderingContext2D;
@@ -368,16 +368,17 @@ export class Board {
     return p ? this.rectOf(p) : null;
   }
 
-  ensurePendingVisible() {
+  ensurePendingVisible(actionBarSpace = 0) {
     const r = this.pendingRect();
     if (!r) return;
     const pad = 32;
+    const bottom = this.h - this.insets.bottom - pad - actionBarSpace;
     let dx = 0,
       dy = 0;
     if (r.left < pad) dx = r.left - pad;
     else if (r.right > this.w - pad) dx = r.right - (this.w - pad);
     if (r.top < this.insets.top + pad) dy = r.top - this.insets.top - pad;
-    else if (r.bottom > this.h - this.insets.bottom - pad - 60) dy = r.bottom - (this.h - this.insets.bottom - pad - 60);
+    else if (r.bottom > bottom) dy = r.bottom - bottom;
     if (dx || dy) this.animateCam({ x: this.cam.x + dx / this.cam.z, y: this.cam.y + dy / this.cam.z, z: this.cam.z });
   }
 

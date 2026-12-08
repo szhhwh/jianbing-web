@@ -35,6 +35,7 @@ const closeSheet = async (session) => {
 };
 const openExport = async (session) => {
   await click(session, "更多");
+  await waitFor(session, 'document.querySelector(".sheet") && !document.querySelector(".sheet").getAnimations().some(animation => animation.playState === "running")');
   await click(session, "导出盘面");
   await waitFor(session, 'document.querySelector(".board-export-settings button:enabled")');
 };
@@ -178,6 +179,7 @@ async function onlineExport(owner, member) {
   await fixtureApi(owner, `${room}/boards/default`, { name: "江月小集" }, "PATCH");
   await browser(owner, "open", new URL(`/r/${created.id}`, base).href);
   await browser(member, "open", new URL(`/r/${created.id}?c=${info.inviteCode}`, base).href);
+  await waitFor(member, '[...document.querySelectorAll("button")].some(button => button.textContent.trim() === "加入房间")');
   await click(member, "加入房间");
   await waitCount(owner, 0);
   await waitCount(member, 0);

@@ -1,4 +1,4 @@
-import { createExecutionContext, evictDurableObject, runDurableObjectAlarm, runInDurableObject } from "cloudflare:test";
+import { createExecutionContext, evictDurableObject, runDurableObjectAlarm, runInDurableObject, waitOnExecutionContext } from "cloudflare:test";
 import { env, exports } from "cloudflare:workers";
 import { describe, expect, it } from "vitest";
 import { FIRST_ROOM_BOARD, type ServerMsg } from "../shared/protocol";
@@ -314,6 +314,46 @@ describe("D1 配额耗尽", () => {
     expect(response.status).toBe(503);
     expect(await response.json()).toMatchObject({ code: "D1_DAILY_LIMIT" });
     expect((await api(path, { cookie: owner.cookie })).status).toBe(200);
+  });
+
+  it("成员索引恢复后向在线客户端补发用户名", async () => {
+    const { owner, roomId, invite } = await setupRoom();
+    const guest = await newUser();
+    const viewer = await connect(roomId, owner.cookie);
+    const stub = env.ROOM.get(env.ROOM.idFromName(roomId));
+    try {
+      await viewer.next("welcome");
+      const username = `新诗友${n}`;
+      const restore = await failD1Write("UPDATE ON rooms");
+      try {
+        const joined = await api(`/api/rooms/${roomId}/join`, { cookie: guest.cookie, body: { code: invite } });
+        expect(joined).toMatchObject({ status: 200, data: { warning: expect.any(String) } });
+        const memberBeforeRename = await viewer.next("members");
+        expect(memberBeforeRename.members).toContainEqual(expect.objectContaining({ userId: guest.id, username: guest.username }));
+        expect(await env.DB.prepare(`SELECT user_id FROM room_members WHERE room_id = ? AND user_id = ?`)
+          .bind(roomId, guest.id).first()).toBeNull();
+
+        const ctx = createExecutionContext();
+        const rename = await worker.fetch(new Request(`${BASE}/api/me/username`, {
+          method: "POST",
+          headers: { "Content-Type": "application/json", Origin: BASE, Cookie: guest.cookie },
+          body: JSON.stringify({ username }),
+        }), env, ctx);
+        expect(rename.status).toBe(200);
+        await waitOnExecutionContext(ctx);
+      } finally {
+        await restore();
+      }
+
+      await runInDurableObject(stub, (_, state) => {
+        state.storage.sql.exec(`UPDATE meta SET value = '0' WHERE key = 'index_retry_at'`);
+      });
+      expect(await runDurableObjectAlarm(stub)).toBe(true);
+      const updated = await viewer.next("members");
+      expect(updated.members).toContainEqual(expect.objectContaining({ userId: guest.id, username }));
+    } finally {
+      viewer.ws.close();
+    }
   });
 
   it("D1 写入受限时删除和恢复仍立即生效，闹钟补齐索引", async () => {

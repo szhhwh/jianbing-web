@@ -17,15 +17,23 @@ self.addEventListener("message", (event) => {
   if (event.data === "APPLY_UPDATE") event.waitUntil(self.skipWaiting());
 });
 
+async function pruneUnusedShells(newClientId = "") {
+  const keys = await caches.keys();
+  const current = keys.indexOf(CACHE_NAME);
+  if (current <= 0) return;
+  // 缓存按创建顺序列出。后续构建可能已经开始预缓存。
+  const obsolete = keys.slice(0, current).filter((key) => key.startsWith("jianbing-offline-"));
+  if (!obsolete.length) return;
+  // 旧窗口可能仍在读取旧构建动态加载的诗词资源。
+  const windows = await self.clients.matchAll({ type: "window", includeUncontrolled: true });
+  if (windows.some((client) => client.id !== newClientId)) return;
+  if (self.registration.installing || self.registration.waiting) return;
+  await Promise.all(obsolete.map((key) => caches.delete(key)));
+}
+
 self.addEventListener("activate", (event) => {
   event.waitUntil((async () => {
-    // 提前接管时，旧页面可能还要读取构建时绑定的离线诗词资源。
-    const windows = await self.clients.matchAll({ type: "window", includeUncontrolled: true });
-    if (windows.length === 0) {
-      const keys = await caches.keys();
-      const obsolete = keys.filter((key) => key.startsWith("jianbing-offline-") && key !== CACHE_NAME);
-      await Promise.all(obsolete.map((key) => caches.delete(key)));
-    }
+    await pruneUnusedShells();
     await self.clients.claim();
   })());
 });
@@ -40,6 +48,7 @@ self.addEventListener("fetch", (event) => {
   const currentAsset = ASSETS.has(url.pathname);
   const versionedAsset = url.pathname.startsWith("/assets/");
   if (!navigation && !currentAsset && !versionedAsset) return;
+  if (navigation) event.waitUntil(pruneUnusedShells(event.resultingClientId));
   event.respondWith((async () => {
     const cacheName = navigation || currentAsset ? CACHE_NAME : undefined;
     const cached = await caches.match(navigation ? "/" : url.pathname, { cacheName });

@@ -1,6 +1,15 @@
-export function trackViewportOcclusion(container: HTMLElement, focusArea: HTMLElement) {
+export type ViewportOcclusion = { top: number; bottom: number };
+
+export function trackViewportOcclusion(
+  container: HTMLElement,
+  focusArea: HTMLElement,
+  onChange?: (occlusion: ViewportOcclusion) => void,
+) {
   const viewport = window.visualViewport;
-  if (!viewport) return;
+  if (!viewport) {
+    onChange?.({ top: 0, bottom: 0 });
+    return;
+  }
 
   let frame = 0;
   let settleTimer = 0;
@@ -14,6 +23,7 @@ export function trackViewportOcclusion(container: HTMLElement, focusArea: HTMLEl
     const bottom = Math.max(0, bounds.bottom - visibleBottom);
     container.style.setProperty("--viewport-occluded-top", `${top}px`);
     container.style.setProperty("--viewport-occluded-bottom", `${bottom}px`);
+    onChange?.({ top, bottom });
   };
 
   function scheduleUpdate() {

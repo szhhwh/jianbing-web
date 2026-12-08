@@ -16,7 +16,7 @@ export function RoomBoardsSheet(props: {
   activeLineCount: number;
   activeEditedAt: number | null;
 }) {
-  const { panel, panels, closePanel } = useRoute();
+  const { panel, panels, closePanel, returningToPanel } = useRoute();
   const creating = props.owner && panel?.kind === "new-room-board";
   const [switching, setSwitching] = useState(false);
   const [error, setError] = useState("");
@@ -66,6 +66,7 @@ export function RoomBoardsSheet(props: {
   return (
     <Sheet
       title={creating ? t("boards.newRoomBoardTitle") : t("boards.roomBoardsTitle")}
+      animateEntry={!returningToPanel}
       titleAction={props.owner && !creating && (
         <button class="btn small" disabled={switching} onClick={() => {
           if (managing) closePanel();

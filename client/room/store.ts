@@ -21,9 +21,10 @@ import {
   type LineReason,
 } from "../../shared/rules";
 import {
-  FIRST_ROOM_BOARD, LIMITS, REJECT_TEXT,
+  FIRST_ROOM_BOARD,
   type Line, type Member, type Op, type Presence, type Role, type RoomBoards, type RoomSettings, type ServerMsg,
 } from "../../shared/protocol";
+import { evaluateLineOp } from "../../shared/line-ops";
 import { api, ApiError } from "../api";
 import { haptic } from "../ui/motion";
 import { FIRST_LOCAL_BOARD_ID, GUEST_BOARD_ID, GuestBoardChanged, GuestBoardMissing, loadGuestBoard, saveGuestBoard } from "./guest-board";
@@ -426,31 +427,29 @@ export class RoomStore {
       if (tag.kind === "undo") this.undoStack.push(tag.entry);
       if (tag.kind === "redo") this.redoStack.push(tag.entry);
     };
-    const reject = (message: string, conflicts?: PlacementResult["conflicts"]) => {
+    const reject = (message: string) => {
       retryHistory();
-      this.onReject(opId, message, "BAD_STATE", conflicts);
+      this.onReject(opId, message, "BAD_STATE");
       return false;
     };
 
-    const now = Date.now();
-    let line: Line;
-    if (op.kind === "place") {
-      const { text, o, x, y } = op;
-      line = { id: opId, text, o, x, y, authorId: GUEST_BOARD_ID, version: 1, createdAt: now, updatedAt: now, deleted: false };
-    } else {
-      const current = op.kind === "restore" ? this.guestDeleted.get(op.lineId) : this.lines.get(op.lineId);
-      if (!current || current.version !== op.baseVersion) return reject(t("store.lineModifiedReselect"));
-      line = { ...current, version: current.version + 1, updatedAt: now, deleted: op.kind === "delete" };
-      if (op.kind === "move") {
-        const { o, x, y, text = current.text } = op;
-        Object.assign(line, { o, x, y, text });
-      }
+    const result = evaluateLineOp(op, {
+      lines: this.lines,
+      grid: this.grid,
+      findDeletedLine: (id) => this.guestDeleted.get(id),
+      newLineId: () => opId,
+      userId: GUEST_BOARD_ID,
+      now: Date.now(),
+    });
+    if (!result.ok) {
+      const message = result.reason === "NOT_FOUND" || result.reason === "VERSION_STALE"
+        ? t("store.lineModifiedReselect")
+        : result.message;
+      retryHistory();
+      this.onReject(opId, message, result.reason, result.conflicts);
+      return false;
     }
-    if (!line.deleted) {
-      if (!this.lines.has(line.id) && this.lines.size >= LIMITS.maxLinesPerBoard) return reject(REJECT_TEXT.ROOM_FULL);
-      const check = checkPlacement(line, this.grid, line.id);
-      if (!check.ok) return reject(reasonText(check.reason!), check.conflicts);
-    }
+    const { line } = result;
 
     const seq = this.seq! + 1;
     const lines = [...this.lines.values()].filter((l) => l.id !== line.id);

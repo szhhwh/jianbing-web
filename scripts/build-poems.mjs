@@ -34,17 +34,9 @@ const ANNOTATION = /[（(〔\[【][^）)〕\]】]*[）)〕\]】]/g;
 const TITLE_MARK = /[《》〈〉“”‘’「」『』]/g;
 const FRAGMENT = /^(?:句(?:[\s：:]|$)|(?:残句|断句|佚句|缺句|零句|摘句)(?:\s|$))/u;
 
-// 已核对的上游开放 PR 修正，作为本地覆盖，避免依赖尚未合并的分支：
-// chinese-poetry #419/#431/#378/#379/#384/#385、Werneror/Poetry #11。
-const LINE_FIXES = new Map([
-  ["雪中谁寄锦书来", "云中谁寄锦书来"],
-  ["床前看月光", "床前明月光"],
-  ["举头望山月", "举头望明月"],
-  ["却道故心人易变", "却道故人心易变"],
-  ["露幽草", "露漙幽草"],
-  ["隠隠飞桥隔野烟", "隐隐飞桥隔野烟"],
-]);
-const TITLE_FIXES = new Map([["杜少府之任蜀州", "送杜少府之任蜀州"]]);
+// 修正项按选集及规范化后的题名、作者匹配，避免影响其他作品的同文句。
+// 上游参考：chinese-poetry #419/#431/#378/#379/#384/#385、Werneror/Poetry #11。
+const corrections = JSON.parse(readFileSync(new URL("./poem-corrections.json", import.meta.url), "utf8"));
 
 async function download(url, local) {
   const res = await fetch(url);
@@ -119,8 +111,7 @@ function normalizeContent(text) {
 function clauses(text) {
   return text
     .split(/[\s,，.。!！?？;；:：、—–~～]+/u)
-    .filter(Boolean)
-    .map((line) => LINE_FIXES.get(line) ?? line);
+    .filter(Boolean);
 }
 
 function cleanMeta(value) {
@@ -153,13 +144,18 @@ function reject(source, reason) {
 
 function add(source, { title, author, dynasty, paragraphs }) {
   const value = stat(source);
-  const rawTitle = cleanMeta(title);
-  const cleanTitle = TITLE_FIXES.get(rawTitle) ?? rawTitle;
-  const cleanAuthor = cleanMeta(author) || "佚名";
-  if (FRAGMENT.test(cleanTitle)) return reject(source, "fragment");
+  let cleanTitle = cleanMeta(title);
+  let cleanAuthor = cleanMeta(author) || "佚名";
   const text = normalizeContent(paragraphs.join("\n"));
+  if (FRAGMENT.test(cleanTitle)) return reject(source, "fragment");
   if (BAD.test(text) || PRIVATE.test(text) || CONTROL.test(text)) return reject(source, "bad-char");
-  const parts = clauses(text);
+  let parts = clauses(text);
+  const correction = corrections[source]?.[`${cleanTitle}|${cleanAuthor}`];
+  if (correction && (!correction.firstLine || correction.firstLine === parts[0])) {
+    cleanTitle = correction.title ?? cleanTitle;
+    cleanAuthor = correction.author ?? cleanAuthor;
+    if (correction.lines) parts = parts.map((line) => correction.lines[line] ?? line);
+  }
   if (parts.length === 0) return reject(source, "empty");
   for (const part of parts) {
     if (BAD.test(part) || PRIVATE.test(part) || CONTROL.test(part)) return reject(source, "bad-char");
@@ -201,26 +197,10 @@ async function addCurated() {
     }
 
   for (const p of await loadCurated("宋词/宋词三百首.json")) {
-    if (p.author === "韩") p.author = "韩疁";
-    if (p.author === "张") p.author = "张鎡";
-    if (p.rhythmic === "满庭芳" && p.paragraphs.some((line) => line.includes("月洗高梧"))) {
-      p.rhythmic = "满庭芳·促织儿";
-    }
     add("宋词三百首", { title: p.rhythmic, author: p.author, dynasty: "宋", paragraphs: p.paragraphs });
   }
 
   for (const p of await loadCurated("全唐诗/唐诗三百首.json")) {
-    if (p.title === "頌古三十二首  其二三") {
-      p.title = "春怨";
-      p.author = "金昌绪";
-      p.paragraphs = p.paragraphs.map((line) => line.replace("幾回驚妾夢", "啼時驚妾夢"));
-    }
-    if (p.title === "還鄉偶書  其二" && p.author === "黄拱") p.author = "賀知章";
-    if (p.title === "度南澗" && p.author === "蔡襄") {
-      p.title = "桃花溪";
-      p.author = "張旭";
-    }
-    if (p.title === "新年作" && p.author === "宋之問") p.author = "劉長卿";
     add("唐诗三百首", { title: p.title, author: p.author, dynasty: "唐", paragraphs: p.paragraphs });
   }
 

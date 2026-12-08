@@ -10,7 +10,7 @@ import { GUEST_BOARD_ID } from "../room/guest-board";
 import { ORIENT_LABEL, OrientSeg } from "../room/OrientSeg";
 import { PoemSuggest, SuggestToggle, useSuggestPref } from "../room/PoemSuggest";
 import { RoomStore, reasonText } from "../room/store";
-import { trackViewportOcclusion } from "../room/viewport";
+import { trackViewportOcclusion, type ViewportOcclusion } from "../room/viewport";
 import { clearRoomInvite, openPanel, replacePanel, showHome, useRoute } from "../router";
 import { Icon } from "../ui/Icon";
 import { haptic } from "../ui/motion";
@@ -144,6 +144,7 @@ type Target =
   | { kind: "edit"; lineId: string; original: string; grab: number };
 
 const TIP_KEY = "jb:tip:select";
+const BAR_GAP = 12;
 
 function RoomView(props: {
   roomId: string;
@@ -160,6 +161,7 @@ function RoomView(props: {
   const barRef = useRef<HTMLDivElement>(null);
   const selRef = useRef<HTMLDivElement>(null);
   const inputRef = useRef<HTMLInputElement>(null);
+  const measureBoardRef = useRef<() => void>();
   const storeRef = useRef<RoomStore | null>(null);
   if (!storeRef.current) storeRef.current = new RoomStore(props.roomId, props.boardId);
   const store = storeRef.current;
@@ -186,7 +188,9 @@ function RoomView(props: {
 
   useEffect(() => {
     document.body.classList.add("room-mode");
-    const stopTrackingViewport = trackViewportOcclusion(roomRef.current!, composerRef.current!);
+    const roomElement = roomRef.current!;
+    const composer = composerRef.current!;
+    const topBar = topRef.current!;
     store.onToast = (m, k) => toast(m, k);
     const board = new Board(canvasRef.current!, store, {
       onTap: (info) => handleTap(info),
@@ -195,14 +199,31 @@ function RoomView(props: {
       onMessage: (m) => toast(m, "error"),
     });
     boardRef.current = board;
-    const measure = () => {
-      board.insets.top = topRef.current?.getBoundingClientRect().bottom ?? 56;
+    let occlusion: ViewportOcclusion = { top: 0, bottom: 0 };
+    const keepPendingVisible = () => {
+      const height = barRef.current?.offsetHeight ?? 0;
+      board.ensurePendingVisible(height ? height + BAR_GAP : 0);
     };
-    measure();
+    const measure = () => {
+      const bounds = roomElement.getBoundingClientRect();
+      const composerTop = composer.firstElementChild?.getBoundingClientRect().top ?? composer.getBoundingClientRect().bottom;
+      board.insets.top = Math.max(occlusion.top, topBar.getBoundingClientRect().bottom - bounds.top);
+      board.insets.bottom = Math.max(occlusion.bottom, bounds.bottom - composerTop);
+      if (!composerOpenRef.current && !store.dragging && store.pending) keepPendingVisible();
+      positionBars();
+    };
+    measureBoardRef.current = measure;
+    const stopTrackingViewport = trackViewportOcclusion(roomElement, composer, (next) => {
+      occlusion = next;
+      measure();
+    });
+    const layout = new ResizeObserver(measure);
+    layout.observe(topBar);
+    layout.observe(composer);
     store.onFirstSync = () => {
       measure();
       if (!board.hasSavedCam) board.fitAll();
-      if (store.pending) board.ensurePendingVisible();
+      if (store.pending) keepPendingVisible();
     };
     const unsub = store.subscribe(() => force(0));
     const unsubLine = store.onLine((e) => {
@@ -225,6 +246,8 @@ function RoomView(props: {
     window.addEventListener("focus", wake);
     return () => {
       stopTrackingViewport?.();
+      layout.disconnect();
+      measureBoardRef.current = undefined;
       unsub();
       unsubLine();
       document.removeEventListener("visibilitychange", wake);
@@ -249,7 +272,7 @@ function RoomView(props: {
       }
       const bw = el.offsetWidth;
       const bh = el.offsetHeight;
-      const gap = 12;
+      const gap = BAR_GAP;
       let x = (r.left + r.right) / 2 - bw / 2;
       x = Math.max(8, Math.min(board.w - bw - 8, x));
       const below = r.bottom + gap;
@@ -257,7 +280,7 @@ function RoomView(props: {
       const fitsBelow = below + bh <= board.h - board.insets.bottom;
       const fitsAbove = above >= board.insets.top + 6;
       let y = prefer === "below" ? (fitsBelow || !fitsAbove ? below : above) : fitsAbove || !fitsBelow ? above : below;
-      y = Math.max(board.insets.top + 6, Math.min(board.h - bh - 8, y));
+      y = Math.max(board.insets.top + 6, Math.min(board.h - board.insets.bottom - bh - 8, y));
       el.style.transform = `translate(${Math.round(x)}px, ${Math.round(y)}px)`;
       el.style.visibility = "visible";
     };
@@ -297,6 +320,7 @@ function RoomView(props: {
   }
 
   useLayoutEffect(() => {
+    measureBoardRef.current?.();
     if (composerOpen) return;
     if (targetRef.current?.kind === "edit") setText(store.getDraft());
     setTarget(null);
@@ -396,8 +420,6 @@ function RoomView(props: {
   function closeComposerAfterGenerate() {
     inputRef.current?.blur();
     closeComposer();
-    // 等键盘收起后再确保待定块可见
-    setTimeout(() => boardRef.current?.ensurePendingVisible(), 260);
   }
 
   function cancelPending() {

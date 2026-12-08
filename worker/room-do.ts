@@ -5,10 +5,7 @@ import { t } from "../shared/i18n";
 import {
   addToGrid,
   buildGrid,
-  checkPlacement,
-  normalizeText,
   removeFromGrid,
-  REASON_TEXT,
   type Grid,
   type Orientation,
 } from "../shared/rules";
@@ -16,7 +13,6 @@ import {
   ClientMsgSchema,
   FIRST_ROOM_BOARD,
   LIMITS,
-  REJECT_TEXT,
   sortBoards,
   type BoardInfo,
   type Line,
@@ -24,15 +20,16 @@ import {
   type Op,
   type OpEvent,
   type Presence,
-  type RejectReason,
   type Role,
   type RoomSettings,
   type RoomBoards,
   type RoomSummary,
   type ServerMsg,
 } from "../shared/protocol";
+import { evaluateLineOp, rejectLineOp } from "../shared/line-ops";
 import { randomId } from "./util";
 import { d1Limit, nextD1Day } from "./d1";
+import { readUsernames } from "./usernames";
 
 interface Attachment {
   userId: string;
@@ -76,16 +73,6 @@ function rowToLine(r: LineRow): Line {
     updatedAt: r.updated_at,
     deleted: r.deleted === 1,
   };
-}
-
-class Rejection extends Error {
-  constructor(
-    public reason: RejectReason,
-    public detail?: string,
-    public conflicts?: import("../shared/rules").Conflict[],
-  ) {
-    super(reason);
-  }
 }
 
 export class RoomDO extends DurableObject<Env> {
@@ -272,15 +259,12 @@ export class RoomDO extends DurableObject<Env> {
     };
   }
 
-  async preview(code: string): Promise<RoomResult<{ name: string; ownerName: string; memberCount: number }>> {
-    if (this.room && !this.deletedAt && code === this.room.inviteCode) {
-      await this.refreshMemberNames(this.room.ownerId);
-    }
+  async preview(code: string): Promise<RoomResult<{ name: string; owner: Member; memberCount: number }>> {
     const dead = this.ensureAlive();
     if (dead) return dead;
     const room = this.room!;
     if (code !== room.inviteCode) return { ok: false, error: t("worker.invalidInvite"), status: 403 };
-    return { ok: true, name: room.name, ownerName: this.members.get(room.ownerId)!.username, memberCount: this.members.size };
+    return { ok: true, name: room.name, owner: this.members.get(room.ownerId)!, memberCount: this.members.size };
   }
 
   private boardState(): RoomBoards {
@@ -294,7 +278,7 @@ export class RoomDO extends DurableObject<Env> {
   }
 
   async info(userId: string): Promise<RoomResult<{ room: RoomSettings; role: Role; members: Member[]; boardState: RoomBoards }>> {
-    if (!this.deletedAt && this.members.has(userId)) await this.refreshMemberNames();
+    if (!this.deletedAt && this.members.has(userId)) await this.refreshAvailableMemberNames();
     const dead = this.ensureAlive();
     if (dead) return dead;
     const me = this.members.get(userId);
@@ -304,18 +288,15 @@ export class RoomDO extends DurableObject<Env> {
 
   async refreshOnlineMemberName(userId: string) {
     if (!this.deletedAt && this.members.has(userId) && this.ctx.getWebSockets().length) {
-      await this.refreshMemberNames(userId);
+      await this.refreshMemberNames([userId]);
     }
   }
 
-  private refreshMemberNames(userId?: string) {
+  private refreshMemberNames(ids = [...this.members.keys()]) {
     // 依次刷新，避免并发读取时旧用户名覆盖新用户名。
-    this.memberNameRefresh = this.memberNameRefresh.then(async () => {
-      const ids = userId ? [userId] : [...this.members.keys()];
-      if (!ids.length) return;
-      const { results } = await this.env.DB.prepare(`SELECT id, username FROM users WHERE id IN (SELECT value FROM json_each(?))`)
-        .bind(JSON.stringify(ids))
-        .all<{ id: string; username: string }>();
+    const refresh = this.memberNameRefresh.then(async () => {
+      if (!ids.length || !this.room || this.deletedAt) return;
+      const results = await readUsernames(this.env.DB, ids);
       const updated = results.flatMap(({ id, username }) => {
         const member = this.members.get(id);
         return member && member.username !== username ? [{ ...member, username }] : [];
@@ -326,10 +307,17 @@ export class RoomDO extends DurableObject<Env> {
       });
       for (const member of updated) this.members.set(member.userId, member);
       this.broadcast({ t: "members", members: [...this.members.values()] });
-    }).catch((error) => {
-      console.warn("room member names refresh skipped", this.room?.id, error);
     });
-    return this.memberNameRefresh;
+    this.memberNameRefresh = refresh.catch(() => {});
+    return refresh;
+  }
+
+  private async refreshAvailableMemberNames() {
+    try {
+      await this.refreshMemberNames();
+    } catch (error) {
+      console.warn("room member names refresh skipped", this.room?.id, error);
+    }
   }
 
   async join(userId: string, username: string, code: string): Promise<RoomResult<{ role: Role } & IndexStatus>> {
@@ -603,7 +591,13 @@ export class RoomDO extends DurableObject<Env> {
     const id = purgedId ?? this.room!.id;
     try {
       if (purgedId) await this.env.DB.prepare(`DELETE FROM rooms WHERE id = ?`).bind(purgedId).run();
-      else await this.env.DB.batch(this.indexStatements(now));
+      else {
+        const visits = this.getMeta<Record<string, number>>("pending_index_members") ?? {};
+        await this.env.DB.batch(this.indexStatements(now, visits));
+        // 成员写入索引后，补齐加入房间期间可能错过的改名。
+        const indexedMembers = Object.keys(visits).filter((userId) => this.members.has(userId));
+        if (indexedMembers.length) await this.refreshMemberNames(indexedMembers);
+      }
     } catch (error) {
       console.warn("room index sync deferred", id, error);
       const now = Date.now();
@@ -622,10 +616,9 @@ export class RoomDO extends DurableObject<Env> {
     return true;
   }
 
-  private indexStatements(now: number) {
+  private indexStatements(now: number, visits: Record<string, number>) {
     const { id, name } = this.room!;
     const { line_count } = this.sql.exec<{ line_count: number }>(`SELECT COUNT(*) AS line_count FROM lines WHERE deleted = 0`).one();
-    const visits = this.getMeta<Record<string, number>>("pending_index_members") ?? {};
     const removed: string[] = [];
     const upserted: [string, Role, number, number][] = [];
     for (const [userId, visitedAt] of Object.entries(visits)) {
@@ -664,7 +657,7 @@ export class RoomDO extends DurableObject<Env> {
   async fetch(request: Request): Promise<Response> {
     if (request.headers.get("Upgrade") !== "websocket") return new Response("Expected WebSocket", { status: 426 });
     const userId = request.headers.get("X-JB-User-Id") ?? "";
-    if (!this.deletedAt && this.members.has(userId)) await this.refreshMemberNames();
+    if (!this.deletedAt && this.members.has(userId)) await this.refreshAvailableMemberNames();
     const boardId = new URL(request.url).searchParams.get("board") || FIRST_ROOM_BOARD.id;
     const pair = new WebSocketPair();
     const [client, server] = Object.values(pair);
@@ -859,21 +852,23 @@ export class RoomDO extends DurableObject<Env> {
     }
 
     this.loadBoardLines();
-    let line: Line;
-    try {
-      if (this.room!.locked && member.role !== "owner") throw new Rejection("LOCKED");
-      if (!this.takeToken(member.userId)) throw new Rejection("RATE_LIMIT");
-      line = this.applyOp(member, op);
-    } catch (e) {
-      if (!(e instanceof Rejection)) throw e;
-      const message =
-        e.detail ??
-        (e.reason in REASON_TEXT
-          ? REASON_TEXT[e.reason as keyof typeof REASON_TEXT]
-          : REJECT_TEXT[e.reason as keyof typeof REJECT_TEXT]);
-      this.send(ws, { t: "reject", opId, reason: e.reason, message, conflicts: e.conflicts });
+    const result = this.room!.locked && member.role !== "owner" ? rejectLineOp("LOCKED")
+      : !this.takeToken(member.userId) ? rejectLineOp("RATE_LIMIT")
+      : evaluateLineOp(op, {
+        lines: this.lines,
+        grid: this.grid,
+        findDeletedLine: (id) => this.findDeletedLine(id),
+        canEdit: (line) => this.canEdit(member, line),
+        newLineId: () => randomId(12),
+        userId: member.userId,
+        now: Date.now(),
+      });
+    if (!result.ok) {
+      const { reason, message, conflicts } = result;
+      this.send(ws, { t: "reject", opId, reason, message, conflicts });
       return;
     }
+    const { line } = result;
 
     let seq = 0;
     this.ctx.storage.transactionSync(() => {
@@ -907,66 +902,10 @@ export class RoomDO extends DurableObject<Env> {
     await this.markDirty();
   }
 
-  /** 校验并计算操作后的诗句状态；失败抛出 Rejection。不写存储。 */
-  private applyOp(member: Member, op: Op): Line {
-    const now = Date.now();
-    const check = (geom: { text: string; o: Orientation; x: number; y: number }, ignoreId?: string) => {
-      const r = checkPlacement(geom, this.grid, ignoreId);
-      if (!r.ok) throw new Rejection(r.reason!, undefined, r.conflicts);
-    };
-
-    switch (op.kind) {
-      case "place": {
-        const norm = normalizeText(op.text);
-        if (!norm.ok) throw new Rejection("INVALID_TEXT", norm.error);
-        if (this.lines.size >= LIMITS.maxLinesPerBoard) throw new Rejection("ROOM_FULL");
-        const geom = { text: norm.text, o: op.o, x: op.x, y: op.y };
-        check(geom);
-        return {
-          id: randomId(12),
-          ...geom,
-          authorId: member.userId,
-          version: 1,
-          createdAt: now,
-          updatedAt: now,
-          deleted: false,
-        };
-      }
-      case "move": {
-        const cur = this.lines.get(op.lineId);
-        if (!cur) throw new Rejection("NOT_FOUND");
-        if (!this.canEdit(member, cur)) throw new Rejection("FORBIDDEN");
-        if (cur.version !== op.baseVersion) throw new Rejection("VERSION_STALE");
-        let text = cur.text;
-        if (op.text !== undefined) {
-          const norm = normalizeText(op.text);
-          if (!norm.ok) throw new Rejection("INVALID_TEXT", norm.error);
-          text = norm.text;
-        }
-        if (cur.o === op.o && cur.x === op.x && cur.y === op.y && cur.text === text)
-          throw new Rejection("BAD_STATE", t("worker.lineUnchanged"));
-        const geom = { text, o: op.o, x: op.x, y: op.y };
-        check(geom, cur.id);
-        return { ...cur, text, o: op.o, x: op.x, y: op.y, version: cur.version + 1, updatedAt: now };
-      }
-      case "delete": {
-        const cur = this.lines.get(op.lineId);
-        if (!cur) throw new Rejection("NOT_FOUND");
-        if (!this.canEdit(member, cur)) throw new Rejection("FORBIDDEN");
-        if (cur.version !== op.baseVersion) throw new Rejection("VERSION_STALE");
-        return { ...cur, deleted: true, version: cur.version + 1, updatedAt: now };
-      }
-      case "restore": {
-        if (this.lines.has(op.lineId)) throw new Rejection("BAD_STATE", t("worker.lineNotDeleted"));
-        const row = this.sql.exec<LineRow>(`SELECT * FROM lines WHERE id = ? AND board_id = ?`, op.lineId, this.activeBoardId).toArray()[0];
-        if (!row) throw new Rejection("NOT_FOUND");
-        const cur = rowToLine(row);
-        if (!this.canEdit(member, cur)) throw new Rejection("FORBIDDEN");
-        if (cur.version !== op.baseVersion) throw new Rejection("VERSION_STALE");
-        if (this.lines.size >= LIMITS.maxLinesPerBoard) throw new Rejection("ROOM_FULL");
-        check(cur);
-        return { ...cur, deleted: false, version: cur.version + 1, updatedAt: now };
-      }
-    }
+  private findDeletedLine(id: string): Line | undefined {
+    const row = this.sql.exec<LineRow>(
+      `SELECT * FROM lines WHERE id = ? AND board_id = ? AND deleted = 1`, id, this.activeBoardId,
+    ).toArray()[0];
+    return row ? rowToLine(row) : undefined;
   }
 }
