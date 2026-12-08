@@ -542,6 +542,8 @@ a {
   align-items: flex-end;
   justify-content: center;
   padding-block: var(--viewport-occluded-top, 0px) var(--viewport-occluded-bottom, 0px);
+}
+.backdrop.entering {
   animation: fade 0.15s ease;
 }
 @media (min-width: 600px) {
@@ -557,6 +559,8 @@ a {
   background: var(--card);
   border-radius: 20px 20px 0 0;
   padding: 20px 18px calc(20px + var(--safe-b));
+}
+.backdrop.entering > .sheet {
   animation: rise 0.32s cubic-bezier(0.2, 1, 0.3, 1);
 }
 @media (min-width: 600px) {

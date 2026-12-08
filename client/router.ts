@@ -52,7 +52,7 @@ export function authDestination(next: string | null) {
 
 const listeners = new Set<() => void>();
 const emptyEntry: Entry = { parents: [], panels: [] };
-let snapshot: ReturnType<typeof read>;
+let snapshot: ReturnType<typeof read> & { returningToPanel: boolean };
 let afterPop: (() => void) | undefined;
 
 function read() {
@@ -62,7 +62,12 @@ function read() {
 }
 
 function publish() {
-  snapshot = read();
+  const next = read();
+  const depth = next.entry.panels.length;
+  snapshot = {
+    ...next,
+    returningToPanel: next.href === snapshot.href && depth > 0 && depth < snapshot.entry.panels.length,
+  };
   for (const listener of listeners) listener();
 }
 
@@ -76,7 +81,7 @@ export function startRouter() {
     const href = location.pathname === "/" ? routes.home(readHomeMode()) + location.search + location.hash : location.href;
     history.replaceState({ jianbing: emptyEntry }, "", href);
   }
-  snapshot = read();
+  snapshot = { ...read(), returningToPanel: false };
   window.addEventListener("popstate", () => {
     const finish = afterPop;
     afterPop = undefined;
@@ -111,6 +116,7 @@ export function useRoute() {
     route: current.route,
     panels,
     panel: panels.at(-1),
+    returningToPanel: current.returningToPanel,
     closePanel: () => {
       if (snapshot === current && panels.length) pop(1);
     },
