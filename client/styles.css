@@ -292,12 +292,44 @@ a {
   margin: 0;
 }
 
-.home-update {
+.home-footer {
   position: relative;
-  display: grid;
-  justify-items: center;
+  display: flex;
+  align-items: flex-start;
+  justify-content: space-between;
+  gap: 8px;
   margin-top: auto;
+  padding-top: 14px;
   color: #6e6255;
+  font-size: 12px;
+}
+.home-footer::before {
+  content: "";
+  position: absolute;
+  inset: 14px 0 auto;
+  border-top: 1px solid var(--line);
+}
+.home-version {
+  min-width: 0;
+  overflow-wrap: anywhere;
+}
+.home-version summary {
+  list-style: none;
+  cursor: pointer;
+}
+.home-version summary::-webkit-details-marker {
+  display: none;
+}
+.home-version[open] summary .icon {
+  transform: rotate(180deg);
+}
+.home-build {
+  padding: 0 8px 4px;
+}
+.home-update {
+  flex: none;
+  display: flex;
+  align-items: center;
 }
 .home-update-announcement {
   position: absolute;
@@ -307,27 +339,27 @@ a {
   clip-path: inset(50%);
   white-space: nowrap;
 }
-.home-update-indicator {
+.home-footer-control {
   display: inline-flex;
   align-items: center;
-  justify-content: center;
   gap: 6px;
-  min-width: 88px;
   min-height: 44px;
-  margin-top: 10px;
-  padding: 0 10px;
+  padding: 0 8px;
   border: 0;
   border-radius: 8px;
   background: transparent;
-  font-size: 12px;
+  font: inherit;
   touch-action: manipulation;
 }
-button.home-update-indicator:focus-visible {
+.home-update button {
+  color: var(--accent-2);
+}
+:is(summary, button).home-footer-control:focus-visible {
   outline: 2px solid currentColor;
-  outline-offset: 1px;
+  outline-offset: -2px;
 }
 @media (hover: hover) {
-  button.home-update-indicator:hover {
+  :is(summary, button).home-footer-control:hover {
     background: var(--paper-2);
   }
 }

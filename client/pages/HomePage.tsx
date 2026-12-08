@@ -1,6 +1,6 @@
 import { useEffect, useLayoutEffect, useRef, useState } from "preact/hooks";
 import type { PwaUpdateState } from "../pwa-update";
-import { UpdateIndicator } from "../ui/UpdateIndicator";
+import { HomeFooter } from "../ui/HomeFooter";
 import { LIMITS, type Me, type RoomSummary } from "../../shared/protocol";
 import { t, zhCN } from "../../shared/i18n";
 import { api, errMsg } from "../api";
@@ -79,7 +79,7 @@ export function HomePage(props: {
         )}
       </section>
       {local && <LocalBoardsPanel />}
-      <UpdateIndicator state={props.updateState} onApply={props.onUpdate} />
+      <HomeFooter state={props.updateState} onApply={props.onUpdate} />
       {user && (panel?.kind === "account" || panel?.kind === "account-password" || panel?.kind === "account-recovery") && (
         <AccountSheet
           key={panel.kind}

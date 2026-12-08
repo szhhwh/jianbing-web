@@ -79,6 +79,9 @@ export const zhCN = {
     hasAccountLogin: "已有账号？登录",
   },
   home: {
+    appVersion: "版本 v{version}",
+    buildId: "构建编号",
+    developmentBuild: "开发环境",
     playModesAria: "游玩方式",
     onlineRooms: "联机房间",
     localBoards: "本地诗盘",
