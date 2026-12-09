@@ -156,7 +156,7 @@ function RoomView(props: {
 }) {
   const roomRef = useRef<HTMLDivElement>(null);
   const composerRef = useRef<HTMLDivElement>(null);
-  const canvasRef = useRef<HTMLCanvasElement>(null);
+  const boardViewportRef = useRef<HTMLDivElement>(null);
   const topRef = useRef<HTMLDivElement>(null);
   const barRef = useRef<HTMLDivElement>(null);
   const selRef = useRef<HTMLDivElement>(null);
@@ -192,7 +192,7 @@ function RoomView(props: {
     const composer = composerRef.current!;
     const topBar = topRef.current!;
     store.onToast = (m, k) => toast(m, k);
-    const board = new Board(canvasRef.current!, store, {
+    const board = new Board(boardViewportRef.current!, store, {
       onTap: (info) => handleTap(info),
       onLongPress: (info) => handleLongPress(info),
       onFrame: () => positionBars(),
@@ -464,7 +464,7 @@ function RoomView(props: {
 
   const roomView = (
     <div class="room" ref={roomRef} inert={connecting || storageFailed || (status === "open" && moreOpen) || !!visibleExport || !!settings || boardsOpen}>
-      <canvas ref={canvasRef} class="board-canvas" />
+      <div ref={boardViewportRef} class="board-surface" />
 
       <div class="topbar" ref={topRef}>
         <button class="icon-btn" aria-label={t("common.back")} onClick={backToList}>
