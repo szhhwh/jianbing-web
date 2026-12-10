@@ -8,6 +8,7 @@ export type Rect = { left: number; top: number; right: number; bottom: number };
 
 export interface BoardView {
   readonly cam: Point & { z: number };
+  readonly zoomFocus: Point | null;
   readonly w: number;
   readonly h: number;
   toScreen(wx: number, wy: number): Point;

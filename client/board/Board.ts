@@ -39,6 +39,7 @@ export class Board {
   cam: Cam = { x: CELL / 2, y: CELL / 2, z: 1 };
   w = 0;
   h = 0;
+  zoomFocus: { x: number; y: number } | null = null;
   /** 屏幕上被顶栏、底栏遮挡的高度 */
   insets = { top: 0, bottom: 0 };
 
@@ -158,7 +159,8 @@ export class Board {
     this.fling = null;
   }
 
-  animateCam(to: Cam, dur = CAMERA_ANIMATION_MS) {
+  animateCam(to: Cam, dur = CAMERA_ANIMATION_MS, zoomFocus: { x: number; y: number } | null = null) {
+    this.zoomFocus = zoomFocus;
     this.fling = null;
     if (dur <= 0) {
       this.cam = { ...to };
@@ -203,18 +205,15 @@ export class Board {
     this.animateCam({ x: (x + 0.5) * CELL, y: (y + 0.5) * CELL - (targetSy - this.h / 2) / z, z });
   }
 
-  private zoomedCam(base: Cam, f: number, sx: number, sy: number): Cam {
-    const z = Math.min(MAX_Z, Math.max(MIN_Z, base.z * f));
-    const wp = this.toWorld(sx, sy, base);
-    return { x: wp.x - (sx - this.w / 2) / z, y: wp.y - (sy - this.h / 2) / z, z };
-  }
-
   zoomBy(f: number, sx = this.w / 2, sy = this.h / 2, animate = false) {
     const base = this.camAnim ? this.camAnim.to : this.cam;
-    const to = this.zoomedCam(base, f, sx, sy);
-    if (animate) this.animateCam(to, 260 * M);
+    const z = Math.min(MAX_Z, Math.max(MIN_Z, base.z * f));
+    const focus = this.toWorld(sx, sy, base);
+    const to = { x: focus.x - (sx - this.w / 2) / z, y: focus.y - (sy - this.h / 2) / z, z };
+    if (animate) this.animateCam(to, 260 * M, focus);
     else {
       this.stopCamMotion();
+      this.zoomFocus = focus;
       this.cam = to;
       this.camChanged();
     }
@@ -319,6 +318,7 @@ export class Board {
         cam: { ...this.cam },
       };
       this.mode = "pinch";
+      this.requestRender();
       return;
     }
     if (this.pointers.size > 2) return;
@@ -411,6 +411,7 @@ export class Board {
         const c0 = this.pinch.cam;
         const z = Math.min(MAX_Z, Math.max(MIN_Z, (c0.z * dist) / this.pinch.dist));
         const wp = this.toWorld(this.pinch.mx, this.pinch.my, c0);
+        this.zoomFocus = wp;
         this.cam = { x: wp.x - (mx - this.w / 2) / z, y: wp.y - (my - this.h / 2) / z, z };
         this.camChanged();
         return;
@@ -456,6 +457,7 @@ export class Board {
         return;
       }
       case "pan": {
+        this.zoomFocus = null;
         this.cam.x -= (pt.x - this.last.x) / this.cam.z;
         this.cam.y -= (pt.y - this.last.y) / this.cam.z;
         this.last = pt;
@@ -482,6 +484,7 @@ export class Board {
     this.clearHold();
     if (this.mode === "pinch") {
       this.mode = this.pointers.size === 0 ? "idle" : "done";
+      this.requestRender();
       return;
     }
     if (this.pointers.size > 0) return;
@@ -533,6 +536,7 @@ export class Board {
     if (e.ctrlKey || Math.abs(e.deltaY) > Math.abs(e.deltaX) * 2) {
       this.zoomBy(Math.exp(-e.deltaY * 0.0025), pt.x, pt.y);
     } else {
+      this.zoomFocus = null;
       this.cam.x += e.deltaX / this.cam.z;
       this.cam.y += e.deltaY / this.cam.z;
       this.camChanged();
@@ -582,7 +586,8 @@ export class Board {
     this.lastFrame = now;
     const cameraAnimating = this.stepCamera(now, dt);
     const press = this.mode === "maybe" && this.pointers.size === 1 ? { ...this.start, since: this.downAt } : null;
-    const painting = this.renderer.render(now, dt, this.dpr, this.held, press);
+    const zooming = this.mode === "pinch" || !!(this.camAnim && this.camAnim.from.z !== this.camAnim.to.z);
+    const painting = this.renderer.render(now, dt, this.dpr, this.held, press, zooming);
     if (cameraAnimating || painting) this.requestRender();
     this.cb.onFrame();
   }

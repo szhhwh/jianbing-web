@@ -1,20 +1,22 @@
 import "pixi.js/filters";
-import { autoDetectRenderer, Container, Graphics, ImageSource, Sprite, Texture, type Renderer } from "pixi.js";
-import { cellKey, cellsOf, charsOf, lineBounds, step, type Orientation } from "../../shared/rules";
+import { autoDetectRenderer, Container, Graphics, ImageSource, Texture, type Renderer } from "pixi.js";
+import { cellKey, cellsOf, charsOf, lineBounds, MAX_LEN, step, type Orientation } from "../../shared/rules";
 import { t } from "../../shared/i18n";
 import type { Line } from "../../shared/protocol";
 import type { LineEvent, Pending, RoomStore } from "../room/store";
 import { clamp01, ease, haptic } from "../ui/motion";
 import { hashHue } from "./appearance";
 import { BoardTiles, intersects, type Bounds, type IndexedLine, type Tile, type TileCell } from "./BoardTiles";
+import { BoardChunks } from "./BoardChunks";
 import { GlyphAtlas } from "./GlyphAtlas";
 import { Labels } from "./Labels";
 import { Painter } from "./Painter";
+import { PreparationBudget } from "./PreparationBudget";
 import { arc, dashedRoundRect, hatch, roundRect, type BoardView, type Geom, type Point } from "./shapes";
 import { CELL, COLORS, DUR, FONT_SCALE, GLYPH_SIZE, lerp, LONG_PRESS_MS, M, RING_DELAY } from "./style";
 
 const CAMERA_QUIET_MS = 120;
-const MAX_CHUNKS = 256;
+const LOD_MARGIN = 1; // CSS pixel of hysteresis on each side of the settled boundary.
 const OVERVIEW_MAX_DPR = 1.5;
 
 type Press = Point & { since: number };
@@ -26,19 +28,6 @@ interface LineAnim {
   start: number;
   from?: Array<{ x: number; y: number }>;
   fromBounds?: Bounds;
-}
-
-/** Retained drawing of one tile: the bands anchored there and the glyphs inside it. */
-interface Chunk {
-  key: string;
-  zoom: number;
-  glyphSize: number;
-  atlasId: number;
-  bands: Graphics | null;
-  glyphs: Container;
-  marks: Graphics;
-  sprites: Sprite[];
-  usedAt: number;
 }
 
 /** The parts of a frame which decide what the cached tiles contain. */
@@ -56,6 +45,9 @@ interface FrameState {
   overview: boolean;
   fontPx: number;
   glyphSize: number;
+  zooming: boolean;
+  glyphBudget: PreparationBudget;
+  pendingGlyphs: boolean;
 }
 
 const NO_ANIMATIONS: ReadonlyMap<string, AnimationProgress> = new Map();
@@ -88,18 +80,17 @@ export class BoardRenderer {
   private destroyed = false;
   private stage = new Container();
   private grid = new Graphics();
-  private worldBands = new Container({ isRenderGroup: true });
   private under = new Painter();
-  private worldGlyphs = new Container({ isRenderGroup: true });
   private over = new Painter();
-  private atlas = new GlyphAtlas();
+  private atlas!: GlyphAtlas;
   private nameTags = new Labels();
   private tiles = new BoardTiles();
-  private chunks = new Map<string, Chunk>();
-  private shown: Chunk[] = [];
-  private frame = 0;
-  private lastCam = { x: CELL / 2, y: CELL / 2, z: 1 };
-  private cameraQuietAt = 0;
+  private chunks!: BoardChunks;
+  private contextLost = false;
+  private lastZoom?: number;
+  private zoomQuietAt = 0;
+  private gesture = false;
+  private overview = false;
   private cameraTimer: ReturnType<typeof setTimeout> | undefined;
 
   // 动效
@@ -129,7 +120,6 @@ export class BoardRenderer {
     private view: BoardView,
     private requestRender: () => void,
   ) {
-    this.stage.addChild(this.grid, this.worldBands, this.under.root, this.worldGlyphs, this.over.root);
     document.fonts?.addEventListener("loadingdone", this.invalidate);
     document.fonts?.addEventListener("loadingerror", this.invalidate);
     void this.init();
@@ -152,7 +142,11 @@ export class BoardRenderer {
     }
     const canvas = renderer.canvas as HTMLCanvasElement;
     canvas.className = "board-canvas";
-    canvas.addEventListener("webglcontextrestored", this.invalidate);
+    canvas.addEventListener("webglcontextlost", this.loseContext);
+    canvas.addEventListener("webglcontextrestored", this.restoreContext);
+    this.atlas = new GlyphAtlas(renderer);
+    this.chunks = new BoardChunks(this.tiles, this.atlas);
+    this.stage.addChild(this.grid, this.chunks.bands, this.under.root, this.chunks.ink, this.over.root);
     this.viewport.append(canvas);
     this.renderer = renderer;
     this.requestRender();
@@ -163,23 +157,31 @@ export class BoardRenderer {
     clearTimeout(this.cameraTimer);
     document.fonts?.removeEventListener("loadingdone", this.invalidate);
     document.fonts?.removeEventListener("loadingerror", this.invalidate);
-    for (const chunk of this.chunks.values()) this.destroyChunk(chunk);
-    this.chunks.clear();
+    this.chunks?.destroy();
     this.under.destroy();
     this.over.destroy();
     this.nameTags.destroy();
-    this.atlas.clear();
+    this.atlas?.clear();
     this.stage.destroy({ children: true });
     if (this.renderer) {
-      (this.renderer.canvas as HTMLCanvasElement).removeEventListener("webglcontextrestored", this.invalidate);
+      const canvas = this.renderer.canvas as HTMLCanvasElement;
+      canvas.removeEventListener("webglcontextlost", this.loseContext);
+      canvas.removeEventListener("webglcontextrestored", this.restoreContext);
       this.renderer.destroy({ removeView: true });
       this.renderer = null;
     }
   }
 
+  private loseContext = () => { this.contextLost = true; };
+
+  private restoreContext = () => {
+    this.contextLost = false;
+    this.invalidate();
+  };
+
   /** Drop rasterized text when fonts change or the WebGL context is restored. */
   private invalidate = () => {
-    this.atlas.clear();
+    this.atlas?.clear();
     this.nameTags.clear();
     this.requestRender();
   };
@@ -232,26 +234,26 @@ export class BoardRenderer {
   }
 
   /** Draw one frame and report whether an animation still needs the next one. */
-  render(now: number, dt: number, dpr: number, held: Point | null, press: Press | null): boolean {
+  render(now: number, dt: number, dpr: number, held: Point | null, press: Press | null, gesture: boolean): boolean {
     const { store, view, renderer } = this;
     const { cam, w, h } = view;
-    if (!renderer || w <= 0 || h <= 0) return false;
+    if (!renderer || this.contextLost || w <= 0 || h <= 0) return false;
     const z = cam.z;
     const s = CELL * z;
-    if (cam.x !== this.lastCam.x || cam.y !== this.lastCam.y || z !== this.lastCam.z) {
-      this.lastCam = { ...cam };
-      this.cameraQuietAt = now + CAMERA_QUIET_MS;
-    }
-    const moving = now < this.cameraQuietAt;
-    const overview = s < GLYPH_SIZE;
-    const targetDpr = overview ? Math.min(dpr, OVERVIEW_MAX_DPR) : dpr;
-    // Keep an already reduced surface during panning. Delay reductions while zoom crosses the threshold.
-    const resolution = overview && moving ? Math.min(dpr, Math.max(renderer.resolution, targetDpr)) : targetDpr;
+    if (gesture || this.gesture) this.zoomQuietAt = 0;
+    else if (this.lastZoom !== undefined && z !== this.lastZoom) this.zoomQuietAt = now + CAMERA_QUIET_MS;
+    this.gesture = gesture;
+    const zooming = gesture || now < this.zoomQuietAt;
+    const boundary = GLYPH_SIZE + (zooming ? (this.overview ? LOD_MARGIN : -LOD_MARGIN) : 0);
+    const overview = s < boundary;
+    this.overview = overview;
+    this.lastZoom = z;
+    // Zoom only changes camera transforms. Commit the intended backing resolution once it stops.
+    const resolution = zooming ? Math.min(dpr, renderer.resolution) : overview ? Math.min(dpr, OVERVIEW_MAX_DPR) : dpr;
     const { canvas } = renderer;
-    if (renderer.resolution !== resolution ||
-        canvas.width !== Math.round(w * resolution) || canvas.height !== Math.round(h * resolution)) {
-      renderer.resize(w, h, resolution);
-    }
+    const resizing = renderer.resolution !== resolution ||
+      canvas.width !== Math.round(w * resolution) || canvas.height !== Math.round(h * resolution);
+    if (resizing) renderer.resize(w, h, resolution);
 
     const tl = view.toWorld(0, 0);
     const br = view.toWorld(w, h);
@@ -272,17 +274,20 @@ export class BoardRenderer {
     const special = new Set([...prog.keys(), ...highlighted]);
     if (source) special.add(source);
     const fontPx = Math.round(s * FONT_SCALE);
+    // Existing blocks keep their textures. Newly exposed detail uses one preview
+    // size based on the point where text first becomes useful on this surface.
+    const rasterPx = zooming ? Math.round(GLYPH_SIZE * FONT_SCALE) : fontPx;
     const frame: FrameState = {
       z, s, dpr: resolution, bounds, prog, highlighted, source, me: store.me?.userId, special,
-      overview, fontPx, glyphSize: GlyphAtlas.sizeFor(Math.max(1, fontPx) * resolution),
+      overview, fontPx, glyphSize: GlyphAtlas.sizeFor(Math.max(1, rasterPx) * resolution),
+      zooming, glyphBudget: new PreparationBudget(zooming), pendingGlyphs: false,
     };
 
-    const needsDetail = this.syncChunks(moving, frame);
-    if ((needsDetail || resolution !== targetDpr) && this.cameraTimer === undefined) {
+    if (!gesture && zooming && this.cameraTimer === undefined) {
       this.cameraTimer = setTimeout(() => {
         this.cameraTimer = undefined;
         this.requestRender();
-      }, this.cameraQuietAt - now);
+      }, this.zoomQuietAt - now);
     }
     this.drawGrid(frame);
     this.under.begin();
@@ -294,12 +299,22 @@ export class BoardRenderer {
     const overlayAnimating = this.drawOverlays(now, dt, frame, pending, emptyHold, press);
     this.over.end();
 
+    const focus = view.zoomFocus;
+    const hasFocus = focus && focus.x >= tl.x && focus.x <= br.x && focus.y >= tl.y && focus.y <= br.y;
+    const needsDetail = this.chunks.sync({
+      cam, w, h, bounds, overview, zooming, fontPx, glyphSize: frame.glyphSize, special,
+      canPrepare: !resizing,
+      focus: hasFocus ? focus : cam,
+      inkKey: (tile) => this.inkKey(tile, frame),
+      bandKey: (tile) => this.bandKey(tile, frame),
+      include: (cell) => this.isStaticCell(cell, prog, source),
+      drawBand: (g, entry, z, ax, ay) => this.drawBand(g, null, entry, z, ax, ay, 1, false, frame.me),
+    }, store.grid, frame.glyphBudget);
     this.atlas.upload();
     renderer.render(this.stage);
     this.atlas.endFrame();
     this.nameTags.endFrame();
-    this.frame++;
-    return this.anims.size > 0 || this.ghosts.length > 0 || overlayAnimating;
+    return needsDetail || frame.pendingGlyphs || this.anims.size > 0 || this.ghosts.length > 0 || overlayAnimating;
   }
 
   private lineProgress(now: number, bounds: Bounds): ReadonlyMap<string, AnimationProgress> {
@@ -334,142 +349,17 @@ export class BoardRenderer {
 
   // ---------------- 静态分块 ----------------
 
-  /** Show the cached drawing of every tile in view, rebuilding the ones whose contents changed. */
-  private syncChunks(moving: boolean, frame: FrameState) {
-    const { view } = this;
-    const { cam, w, h } = view;
-    const shown: Chunk[] = [];
-    let needsDetail = false;
-    for (const tile of this.tiles.tilesNear(frame.bounds, !frame.overview)) {
-      const cacheKey = frame.overview ? `${tile.key}:overview` : tile.key;
-      const key = this.chunkKey(tile, frame);
-      let chunk = this.chunks.get(cacheKey);
-      const ratio = chunk ? frame.z / chunk.zoom : 1;
-      // While the camera moves, scale the cached drawing and rebuild it at the final zoom.
-      const reusable = chunk && chunk.key === key &&
-        (frame.overview || (
-          (chunk.zoom === frame.z || (moving && ratio > 0.6 && ratio < 1.6)) &&
-          this.atlas.retain(chunk.glyphSize, chunk.atlasId)
-        ));
-      if (!chunk) {
-        chunk = this.createChunk(frame.overview);
-        this.chunks.set(cacheKey, chunk);
-      }
-      if (!reusable) this.buildChunk(chunk, tile, key, frame);
-      else if (!frame.overview && chunk.zoom !== frame.z) needsDetail = true;
-      chunk.usedAt = this.frame;
-      const k = frame.z / chunk.zoom;
-      const x = tile.x * CELL * frame.z + w / 2 - cam.x * frame.z;
-      const y = tile.y * CELL * frame.z + h / 2 - cam.y * frame.z;
-      chunk.bands?.position.set(x, y);
-      chunk.bands?.scale.set(k);
-      chunk.glyphs.position.set(x, y);
-      chunk.glyphs.scale.set(k);
-      shown.push(chunk);
-    }
-
-    const same = shown.length === this.shown.length && shown.every((chunk, i) => chunk === this.shown[i]);
-    if (!same) {
-      this.worldBands.removeChildren();
-      this.worldGlyphs.removeChildren();
-      for (const chunk of shown) {
-        if (chunk.bands) this.worldBands.addChild(chunk.bands);
-        this.worldGlyphs.addChild(chunk.glyphs);
-      }
-      this.shown = shown;
-    }
-    if (this.chunks.size > MAX_CHUNKS) {
-      for (const [key, chunk] of this.chunks) {
-        if (chunk.usedAt === this.frame) continue;
-        this.destroyChunk(chunk);
-        this.chunks.delete(key);
-        if (this.chunks.size <= MAX_CHUNKS) break;
-      }
-    }
-    return needsDetail;
-  }
-
-  /** Everything besides the zoom which decides the cached drawing of a tile. */
-  private chunkKey(tile: Tile, frame: FrameState) {
+  private bandKey(tile: Tile, frame: FrameState) {
     let key = `${tile.version}|${frame.me}`;
-    for (const id of frame.special) {
-      if (!this.tiles.touches(tile, id)) continue;
-      key += `|${id}:${frame.prog.has(id) ? "p" : ""}${frame.highlighted.has(id) ? "h" : ""}${frame.source === id ? "s" : ""}`;
-    }
+    for (const id of frame.special) if (this.tiles.touches(tile, id)) key += `|${id}`;
     return key;
   }
 
-  private createChunk(overview: boolean): Chunk {
-    const glyphs = new Container();
-    const marks = new Graphics();
-    glyphs.addChild(marks);
-    const bands = overview ? null : new Graphics();
-    return { key: "", zoom: 0, glyphSize: 0, atlasId: 0, bands, glyphs, marks, sprites: [], usedAt: 0 };
-  }
-
-  private destroyChunk(chunk: Chunk) {
-    chunk.bands?.destroy();
-    chunk.glyphs.destroy({ children: true });
-  }
-
-  private buildChunk(chunk: Chunk, tile: Tile, key: string, frame: FrameState) {
-    const { overview, prog, source, special } = frame;
-    // Overview squares scale exactly with the camera, so keep their geometry at world scale.
-    const z = overview ? 1 : frame.z;
-    const s = CELL * z;
-    chunk.key = key;
-    chunk.zoom = z;
-    chunk.glyphSize = frame.glyphSize;
-    chunk.atlasId = overview ? 0 : this.atlas.id(frame.glyphSize);
-    // Local coordinates are screen pixels at the build zoom, relative to the tile's corner.
-    const ax = -tile.x * CELL * z;
-    const ay = -tile.y * CELL * z;
-
-    const bands = chunk.bands;
-    if (bands) {
-      bands.clear();
-      for (const entry of this.tiles.anchored(tile).lines) {
-        if (special.has(entry.line.id)) continue;
-        this.drawBand(bands, null, entry, z, ax, ay, 1, false, frame.me);
-      }
-    }
-
-    const marks = chunk.marks;
-    marks.clear();
-    let used = 0;
-    const ringWidth = Math.max(1, 1.4 * z);
-    let rings = false;
-    let squares = false;
-    for (const cell of this.tiles.cells(tile, this.store.grid)) {
-      if (!this.isStaticCell(cell, prog, source)) continue;
-      const x = (cell.x + 0.5) * CELL * z + ax;
-      const y = (cell.y + 0.5) * CELL * z + ay;
-      if (overview) {
-        marks.rect(x - s * 0.3, y - s * 0.3, s * 0.6, s * 0.6);
-        squares = true;
-        continue;
-      }
-      if (cell.ids.length > 1) {
-        marks.circle(x, y, s * 0.44);
-        rings = true;
-      }
-      let sprite = chunk.sprites[used];
-      if (!sprite) {
-        sprite = new Sprite();
-        sprite.anchor.set(0.5);
-        sprite.tint = COLORS.ink;
-        chunk.sprites.push(sprite);
-        chunk.glyphs.addChild(sprite);
-      }
-      used++;
-      sprite.texture = this.atlas.glyph(cell.ch, frame.glyphSize);
-      sprite.position.set(x, y);
-      sprite.scale.set(frame.fontPx / frame.glyphSize);
-      sprite.visible = true;
-    }
-    if (rings) marks.stroke({ color: COLORS.share, width: ringWidth });
-    if (squares) marks.fill(COLORS.overviewInk);
-    for (let i = used; i < chunk.sprites.length; i++) chunk.sprites[i].visible = false;
+  private inkKey(tile: Tile, frame: FrameState) {
+    let key = String(tile.version);
+    if (frame.source && this.tiles.touches(tile, frame.source)) key += `|source:${frame.source}`;
+    for (const id of frame.prog.keys()) if (this.tiles.touches(tile, id)) key += `|${id}`;
+    return key;
   }
 
   /** Whether the cached tile draws the cell; animated and faded cells are drawn every frame. */
@@ -576,32 +466,48 @@ export class BoardRenderer {
 
   /** 删除中的诗句（淡出） */
   private drawGhosts(now: number, frame: FrameState) {
-    const { z, s, fontPx, dpr } = frame;
+    const { z, fontPx } = frame;
     for (const ghost of this.ghosts) {
       const t = clamp01((now - ghost.start) / DUR.ghost);
       const alpha = (1 - t) * 0.9;
       const g = this.under.g();
       this.capsule(g, ghost.line, 3 * z + t * 6 * z);
       g.fill({ color: COLORS.ghost, alpha });
-      if (s < GLYPH_SIZE) continue;
+      if (frame.overview) continue;
       const scale = 1 - 0.35 * ease.outCubic(t);
       for (const c of cellsOf(ghost.line)) {
         if (this.store.grid.has(cellKey(c.x, c.y))) continue;
         const p = this.view.toScreen((c.x + 0.5) * CELL, (c.y + 0.5) * CELL);
-        this.glyph(this.under, c.ch, p.x, p.y - 8 * t * z, fontPx * scale, dpr, COLORS.ink, alpha);
+        this.glyph(this.under, c.ch, p.x, p.y - 8 * t * z, fontPx * scale, frame, COLORS.ink, alpha);
       }
     }
   }
 
-  /** A glyph sprite centered on the cell center at the given font size in CSS pixels. */
-  private glyph(painter: Painter, ch: string, x: number, y: number, fontPx: number, dpr: number, tint: string, alpha: number) {
-    const size = GlyphAtlas.sizeFor(fontPx * dpr);
-    painter.sprite(this.atlas.glyph(ch, size), x, y, fontPx / size, tint, alpha);
+  /** Interactive text gets first use of the same preparation budget as the board. */
+  private glyph(painter: Painter, ch: string, x: number, y: number, fontPx: number, frame: FrameState, tint: string, alpha: number) {
+    const target = GlyphAtlas.sizeFor(fontPx * frame.dpr);
+    const preview = frame.zooming ? Math.min(target, frame.glyphSize) : GlyphAtlas.previewSizeFor(target, MAX_LEN);
+    const atlas = this.atlas;
+    let size = target;
+    let glyph = atlas.cached(ch, target);
+    if (!glyph && preview !== target) {
+      const cached = atlas.cached(ch, preview);
+      if (!frame.zooming && cached) glyph = atlas.prepare(ch, target, frame.glyphBudget);
+      if (!glyph) {
+        size = preview;
+        glyph = cached ?? atlas.prepare(ch, preview, frame.glyphBudget);
+      }
+    } else if (!glyph) glyph = atlas.prepare(ch, target, frame.glyphBudget);
+    if (!glyph) {
+      const half = fontPx * 0.35;
+      painter.g().rect(x - half, y - half, half * 2, half * 2).fill({ color: tint, alpha: alpha * 0.55 });
+    } else painter.sprite(glyph.texture, x, y, fontPx / size, tint, alpha);
+    frame.pendingGlyphs ||= !glyph || (!frame.zooming && size !== target);
   }
 
   /** 汉字 which the cached tiles leave out: animated cells and the faded cells of a picked-up line. */
   private drawSpecialGlyphs(frame: FrameState) {
-    const { prog, source, s, z, fontPx, dpr } = frame;
+    const { prog, source, s, z, fontPx } = frame;
     const { view, store } = this;
     const drawn = new Set<string>();
     for (const { line, cells } of this.specialLines(frame)) {
@@ -642,7 +548,7 @@ export class BoardRenderer {
           }
         }
         if (p.x < -s || p.x > view.w + s || p.y < -s || p.y > view.h + s) return;
-        if (s < GLYPH_SIZE) {
+        if (frame.overview) {
           this.over.g().rect(p.x - s * 0.3, p.y - s * 0.3, s * 0.6, s * 0.6).fill({ color: COLORS.overviewInk, alpha });
           return;
         }
@@ -654,7 +560,7 @@ export class BoardRenderer {
         if (shared && !anim) {
           this.over.g().circle(p.x, p.y, s * 0.44).stroke({ color: COLORS.share, alpha, width: Math.max(1, 1.4 * z) });
         }
-        this.glyph(this.over, c.ch, p.x, p.y, fontPx * scale, dpr, COLORS.ink, alpha);
+        this.glyph(this.over, c.ch, p.x, p.y, fontPx * scale, frame, COLORS.ink, alpha);
       });
     }
   }
@@ -757,7 +663,7 @@ export class BoardRenderer {
 
   private drawPresences(dt: number, frame: FrameState): boolean {
     const { store, view, over } = this;
-    const { s, z, fontPx, dpr } = frame;
+    const { s, z, fontPx } = frame;
     let animating = false;
     const k = 1 - Math.exp(-dt / 90);
     for (const id of this.presVis.keys()) if (!store.presences.get(id)?.drag) this.presVis.delete(id);
@@ -787,18 +693,18 @@ export class BoardRenderer {
       if (s >= 14) {
         vis.chars.forEach((ch, i) => {
           const p = view.toScreen(vis!.x + (dx * i + 0.5) * CELL, vis!.y + (dy * i + 0.5) * CELL);
-          this.glyph(over, ch, p.x, p.y, fontPx, dpr, COLORS.ink, 0.55);
+          this.glyph(over, ch, p.x, p.y, fontPx, frame, COLORS.ink, 0.55);
         });
       }
       const p = view.toScreen(vis.x, vis.y);
-      this.nameTag(store.memberName(userId), p.x, p.y - 6, color, 1, dpr);
+      this.nameTag(store.memberName(userId), p.x, p.y - 6, color, 1, frame.dpr);
     }
     return animating;
   }
 
   private drawPending(p: Pending, now: number, dt: number, frame: FrameState): boolean {
     const { store, view, over } = this;
-    const { s, fontPx, dpr } = frame;
+    const { s, fontPx } = frame;
     const pv = this.pv;
     const check = store.pendingCheck;
     const geometry = pv.geometry;
@@ -917,7 +823,7 @@ export class BoardRenderer {
         roundRect(g, x, y, size, size, radius);
         g.stroke(edge);
       }
-      if (s >= 12) this.glyph(over, c.ch, cx, cy, fontPx * scale, dpr, conflict ? COLORS.conflictInk : COLORS.ink, alpha);
+      if (s >= 12) this.glyph(over, c.ch, cx, cy, fontPx * scale, frame, conflict ? COLORS.conflictInk : COLORS.ink, alpha);
       if (i === p.grab && targets.length > 1) {
         over.g().circle(x + s * 0.13, y + s * 0.13, Math.max(2, s * 0.05)).fill(accent(0.85 * alpha));
       }

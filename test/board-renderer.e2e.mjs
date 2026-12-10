@@ -145,6 +145,28 @@ test("overview keeps the WebGL canvas and draws squares at reduced resolution", 
     await boardPixels();
     assert.deepEqual(await canvasInfo(), overview);
 
+    // Keep the same backing surface through the threshold, then commit detail
+    // resolution after zoom input has stopped.
+    const movingWidths = await evaluate(async () => {
+      const surface = document.querySelector(".board-surface");
+      const canvas = document.querySelector(".board-canvas");
+      const nextFrame = () => new Promise((resolve) => requestAnimationFrame(resolve));
+      const widths = [];
+      let z = 0.2;
+      for (const target of [0.36, 0.285, 0.36, 0.285, 0.36]) {
+        surface.dispatchEvent(new WheelEvent("wheel", {
+          clientX: 195, clientY: 422, ctrlKey: true, cancelable: true, deltaY: Math.log(z / target) / 0.0025,
+        }));
+        z = target;
+        await nextFrame();
+        widths.push(canvas.width);
+      }
+      return widths;
+    });
+    assert.deepEqual(movingWidths, [585, 585, 585, 585, 585]);
+    await browser("wait", "--fn", `document.querySelector(".board-canvas").width === ${detail[2]}`);
+    assert.ok((await boardPixels()).ink > 100);
+
     for (let i = 0; i < 4; i++) await click("放大");
     await browser("wait", "--fn", `${savedCamera}?.z > 0.64`);
     assert.ok((await boardPixels()).ink > 100);
