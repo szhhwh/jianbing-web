@@ -4,9 +4,10 @@ import { t } from "../../shared/i18n";
 import type { Line } from "../../shared/protocol";
 import type { RoomStore } from "../room/store";
 import { clamp01, ease, haptic, reducedMotion } from "../ui/motion";
-import { BoardRenderer, CELL, LONG_PRESS_MS } from "./BoardRenderer";
+import { BoardRenderer } from "./BoardRenderer";
+import { CELL, lerp, LONG_PRESS_MS } from "./style";
 
-export { CELL } from "./BoardRenderer";
+export { CELL } from "./style";
 
 const MOVE_TOL = 9;
 const MIN_Z = 0.2;
@@ -33,8 +34,6 @@ export interface BoardCallbacks {
 type Mode = "idle" | "maybe" | "held" | "pan" | "pinch" | "drag" | "done";
 type Cam = { x: number; y: number; z: number };
 type Geom = { text: string; o: Orientation; x: number; y: number };
-
-const lerp = (a: number, b: number, t: number) => a + (b - a) * t;
 
 export class Board {
   cam: Cam = { x: CELL / 2, y: CELL / 2, z: 1 };

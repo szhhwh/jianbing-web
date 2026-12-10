@@ -1,9 +1,8 @@
 import type { Line } from "../../shared/protocol";
-import { cellKey, cellsOf, isReversed, step, type Grid } from "../../shared/rules";
+import { cellKey, cellsOf, isReversed, MAX_LEN, step, type Grid } from "../../shared/rules";
 import { hashHue } from "./appearance";
 
 export const TILE_SIZE = 16;
-const DENSE_CELL_COUNT = 1000;
 
 export interface Bounds {
   x0: number;
@@ -26,72 +25,37 @@ export interface IndexedLine {
   arrow: { dx: number; dy: number; color: string } | null;
 }
 
-export interface Tile {
-  x: number;
-  y: number;
-  lines: Set<IndexedLine>;
-  occupied: Set<number> | null;
-}
-
-export interface TileView {
-  bounds: Bounds;
-  coverage: TileCoverage;
-  lines?: readonly IndexedLine[];
-  glyphs?: { source?: string; items: readonly StaticGlyph[] };
-  dense?: boolean;
-}
-
-interface TileCoverage {
-  bounds: Bounds;
-  tiles: readonly Tile[];
-  lines?: readonly IndexedLine[];
-  glyphs?: TileView["glyphs"];
-}
-
-interface StaticGlyph {
+export interface TileCell {
   x: number;
   y: number;
   ch: string;
-  shared: boolean;
-  faded: boolean;
+  key: string;
+  ids: readonly string[];
+}
+
+export interface Tile {
+  x: number;
+  y: number;
+  key: string;
+  /** Every line with a cell inside the tile. */
+  lines: Set<IndexedLine>;
+  /** Unique across all tiles, so a recreated tile never matches an older cache entry. */
+  version: number;
+  anchored?: { version: number; lines: readonly IndexedLine[]; extent: Bounds };
+  cells?: { version: number; items: readonly TileCell[] };
 }
 
 function tileCoordinate(cell: number) {
   return Math.floor(cell / TILE_SIZE) * TILE_SIZE;
 }
 
-function sameBounds(a: Bounds, b: Bounds) {
-  return a.x0 === b.x0 && a.y0 === b.y0 && a.x1 === b.x1 && a.y1 === b.y1;
-}
+let nextVersion = 1;
 
-export function tileKey(x: number, y: number) {
-  return cellKey(tileCoordinate(x), tileCoordinate(y));
-}
-
-function offsetInTile(tile: Tile, x: number, y: number) {
-  return (y - tile.y) * TILE_SIZE + x - tile.x;
-}
-
-export function occupiedCells(tile: Tile): ReadonlySet<number> {
-  if (tile.occupied) return tile.occupied;
-  const occupied = new Set<number>();
-  for (const { cells } of tile.lines) {
-    for (const { x, y } of cells) {
-      if (x >= tile.x && x < tile.x + TILE_SIZE && y >= tile.y && y < tile.y + TILE_SIZE) {
-        occupied.add(offsetInTile(tile, x, y));
-      }
-    }
-  }
-  tile.occupied = occupied;
-  return occupied;
-}
-
+/** Spatial index of the board in fixed tiles. A line's band belongs to the tile of its top-left cell. */
 export class BoardTiles {
   private source: ReadonlyMap<string, Line> | null = null;
   private entries = new Map<string, IndexedLine>();
   private tiles = new Map<string, Tile>();
-  private lastCoverage: TileCoverage | undefined;
-  private lastView: TileView | undefined;
   private order = 0;
 
   sync(lines: ReadonlyMap<string, Line>) {
@@ -99,8 +63,6 @@ export class BoardTiles {
     this.source = lines;
     this.entries.clear();
     this.tiles.clear();
-    this.lastCoverage = undefined;
-    this.lastView = undefined;
     this.order = 0;
     for (const line of lines.values()) this.update(line);
     return true;
@@ -110,14 +72,19 @@ export class BoardTiles {
     return this.entries.get(id);
   }
 
+  /** Whether the line has a cell inside the tile. */
+  touches(tile: Tile, id: string) {
+    const entry = this.entries.get(id);
+    return !!entry && tile.lines.has(entry);
+  }
+
   update(line: Line) {
     const previous = this.entries.get(line.id);
     if (previous) {
-      this.invalidateCoverage(previous.bounds);
-      for (const tile of this.query(previous.bounds)) {
+      for (const tile of this.covered(previous)) {
         tile.lines.delete(previous);
-        tile.occupied = null;
-        if (tile.lines.size === 0) this.tiles.delete(cellKey(tile.x, tile.y));
+        tile.version = nextVersion++;
+        if (tile.lines.size === 0) this.tiles.delete(tile.key);
       }
       this.entries.delete(line.id);
     }
@@ -132,7 +99,6 @@ export class BoardTiles {
       x1: Math.max(first.x, last.x),
       y1: Math.max(first.y, last.y),
     };
-    this.invalidateCoverage(bounds);
     const hue = hashHue(line.authorId);
     const [dx, dy] = step(line.o);
     const entry: IndexedLine = {
@@ -147,39 +113,18 @@ export class BoardTiles {
         const key = cellKey(x, y);
         let tile = this.tiles.get(key);
         if (!tile) {
-          tile = { x, y, lines: new Set(), occupied: null };
+          tile = { x, y, key, lines: new Set(), version: 0 };
           this.tiles.set(key, tile);
         }
         tile.lines.add(entry);
-        tile.occupied = null;
+        tile.version = nextVersion++;
       }
     }
   }
 
-  view(bounds: Bounds): TileView {
-    const last = this.lastView;
-    if (last && sameBounds(last.bounds, bounds)) return last;
-    const tileBounds = {
-      x0: tileCoordinate(bounds.x0), y0: tileCoordinate(bounds.y0),
-      x1: tileCoordinate(bounds.x1) + TILE_SIZE - 1, y1: tileCoordinate(bounds.y1) + TILE_SIZE - 1,
-    };
-    const cached = this.lastCoverage;
-    const coverage = cached && sameBounds(cached.bounds, tileBounds) ? cached : {
-      bounds: tileBounds, tiles: this.query(tileBounds),
-    };
-    this.lastCoverage = coverage;
-    return (this.lastView = { bounds, coverage });
-  }
-
-  private invalidateCoverage(bounds: Bounds) {
-    if (this.lastCoverage && intersects(this.lastCoverage.bounds, bounds)) {
-      this.lastCoverage = undefined;
-      this.lastView = undefined;
-    }
-  }
-
-  private query(bounds: Bounds) {
+  private covered(entry: IndexedLine) {
     const tiles: Tile[] = [];
+    const { bounds } = entry;
     for (let y = tileCoordinate(bounds.y0); y <= bounds.y1; y += TILE_SIZE) {
       for (let x = tileCoordinate(bounds.x0); x <= bounds.x1; x += TILE_SIZE) {
         const tile = this.tiles.get(cellKey(x, y));
@@ -189,66 +134,51 @@ export class BoardTiles {
     return tiles;
   }
 
-  visibleLines(view: TileView) {
-    return (view.lines ??= this.coveredLines(view.coverage).filter(({ bounds }) => intersects(bounds, view.bounds)));
+  /** Tiles whose cells or requested bands can reach the cell range. */
+  tilesNear(bounds: Bounds, includeBands = true) {
+    const tiles: Tile[] = [];
+    // A band extends at most MAX_LEN - 1 cells right of or below its anchor tile.
+    const bandReach = includeBands ? MAX_LEN - 1 : 0;
+    const x0 = tileCoordinate(bounds.x0 - bandReach);
+    const y0 = tileCoordinate(bounds.y0 - bandReach);
+    for (let y = y0; y <= bounds.y1; y += TILE_SIZE) {
+      for (let x = x0; x <= bounds.x1; x += TILE_SIZE) {
+        const tile = this.tiles.get(cellKey(x, y));
+        if (tile && (!includeBands || intersects(this.anchored(tile).extent, bounds))) tiles.push(tile);
+      }
+    }
+    return tiles;
   }
 
-  visibleGlyphs(view: TileView, grid: Grid, source: string | undefined) {
-    if (view.glyphs && view.glyphs.source === source) return view.glyphs.items;
-
-    const { coverage, bounds: { x0, x1, y0, y1 } } = view;
-    const cached = coverage.glyphs;
-    const glyphs = cached && cached.source === source ? cached.items : this.coveredGlyphs(coverage, grid, source);
-    const items = glyphs.filter(({ x, y }) => x >= x0 && x <= x1 && y >= y0 && y <= y1);
-    view.glyphs = { source, items };
-    return items;
+  /** Lines anchored in the tile in placement order, and the area covered by the tile and those lines. */
+  anchored(tile: Tile) {
+    if (tile.anchored?.version === tile.version) return tile.anchored;
+    const extent = { x0: tile.x, y0: tile.y, x1: tile.x + TILE_SIZE - 1, y1: tile.y + TILE_SIZE - 1 };
+    const lines: IndexedLine[] = [];
+    for (const entry of tile.lines) {
+      const { bounds } = entry;
+      if (tileCoordinate(bounds.x0) !== tile.x || tileCoordinate(bounds.y0) !== tile.y) continue;
+      lines.push(entry);
+      extent.x1 = Math.max(extent.x1, bounds.x1);
+      extent.y1 = Math.max(extent.y1, bounds.y1);
+    }
+    lines.sort((a, b) => a.order - b.order);
+    return (tile.anchored = { version: tile.version, lines, extent });
   }
 
-  private coveredLines(coverage: TileCoverage) {
-    if (coverage.lines) return coverage.lines;
-    const lines = new Set<IndexedLine>();
-    for (const tile of coverage.tiles) for (const entry of tile.lines) lines.add(entry);
-    return (coverage.lines = [...lines].sort((a, b) => a.order - b.order));
-  }
-
-  private coveredGlyphs(coverage: TileCoverage, grid: Grid, source: string | undefined) {
-    const items: StaticGlyph[] = [];
+  /** Each occupied cell inside the tile once, with every line that shares it. */
+  cells(tile: Tile, grid: Grid) {
+    if (tile.cells?.version === tile.version) return tile.cells.items;
+    const items: TileCell[] = [];
     const seen = new Set<string>();
-    const { x0, x1, y0, y1 } = coverage.bounds;
-    // Every line at a cell inside the view is itself visible there, so its owner can be resolved once per tile window.
-    for (const { line, cells } of this.coveredLines(coverage)) {
-      const faded = line.id === source;
-      for (const cell of cells) {
-        if (cell.x < x0 || cell.x > x1 || cell.y < y0 || cell.y > y1) continue;
-        if (seen.has(cell.key)) continue;
-        const shared = grid.get(cell.key)!.ids.length > 1;
-        if (faded && shared) continue;
-        seen.add(cell.key);
-        items.push({ x: cell.x, y: cell.y, ch: cell.ch, shared, faded });
+    for (const { cells } of tile.lines) {
+      for (const { x, y, ch, key } of cells) {
+        if (x < tile.x || x >= tile.x + TILE_SIZE || y < tile.y || y >= tile.y + TILE_SIZE || seen.has(key)) continue;
+        seen.add(key);
+        items.push({ x, y, ch, key, ids: grid.get(key)!.ids });
       }
     }
-    coverage.glyphs = { source, items };
+    tile.cells = { version: tile.version, items };
     return items;
-  }
-
-  hasDenseView(view: TileView) {
-    if (view.dense !== undefined) return view.dense;
-    const { bounds, coverage: { tiles } } = view;
-    let count = 0;
-    for (const tile of tiles) {
-      const occupied = occupiedCells(tile);
-      if (tile.x >= bounds.x0 && tile.y >= bounds.y0 &&
-          tile.x + TILE_SIZE - 1 <= bounds.x1 && tile.y + TILE_SIZE - 1 <= bounds.y1) {
-        count += occupied.size;
-      } else {
-        for (const offset of occupied) {
-          const x = tile.x + offset % TILE_SIZE;
-          const y = tile.y + Math.floor(offset / TILE_SIZE);
-          if (x >= bounds.x0 && x <= bounds.x1 && y >= bounds.y0 && y <= bounds.y1) count++;
-        }
-      }
-      if (count > DENSE_CELL_COUNT) return (view.dense = true);
-    }
-    return (view.dense = false);
   }
 }
