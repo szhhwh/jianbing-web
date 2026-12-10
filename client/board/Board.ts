@@ -1,15 +1,15 @@
 // 盘面相机、手势和逐帧调度。
-import { axisOf, cellsOf, lineBounds, type Orientation } from "../../shared/rules";
-import { t } from "../../shared/i18n";
+import { cellsOf, lineBounds, type Orientation } from "../../shared/rules";
 import type { Line } from "../../shared/protocol";
 import type { RoomStore } from "../room/store";
-import { clamp01, ease, haptic, reducedMotion } from "../ui/motion";
+import { clamp01, ease, reducedMotion } from "../ui/motion";
 import { BoardRenderer } from "./BoardRenderer";
-import { CELL, lerp, LONG_PRESS_MS } from "./style";
+import { CELL, lerp } from "./style";
 
 export { CELL } from "./style";
 
 const MOVE_TOL = 9;
+const MAX_TAP_MS = 450;
 const MIN_Z = 0.2;
 const MAX_Z = 3;
 const M = reducedMotion ? 0 : 1;
@@ -19,19 +19,14 @@ export interface CellInfo {
   x: number;
   y: number;
   lines: Line[];
-  ch: string | null;
-  sx: number;
-  sy: number;
 }
 
 export interface BoardCallbacks {
   onTap(info: CellInfo): void;
-  onLongPress(info: CellInfo): void;
   onFrame(): void;
-  onMessage(msg: string): void;
 }
 
-type Mode = "idle" | "maybe" | "held" | "pan" | "pinch" | "drag" | "done";
+type Mode = "idle" | "maybe" | "pan" | "pinch" | "drag" | "done";
 type Cam = { x: number; y: number; z: number };
 type Geom = { text: string; o: Orientation; x: number; y: number };
 
@@ -55,8 +50,6 @@ export class Board {
   private downAt = 0;
   private last = { x: 0, y: 0 };
   private panSamples: Array<{ x: number; y: number; t: number }> = [];
-  private holdTimer: ReturnType<typeof setTimeout> | null = null;
-  private held: { x: number; y: number } | null = null;
   private pinch: { dist: number; mx: number; my: number; cam: Cam } | null = null;
   private dragOffset = { x: 0, y: 0 };
   private dragFinger = { x: 0, y: 0 };
@@ -102,7 +95,6 @@ export class Board {
       clearTimeout(this.camSaveTimer);
       this.saveCam();
     }
-    this.clearHold();
     this.viewport.removeEventListener("pointerdown", this.onDown);
     this.viewport.removeEventListener("pointermove", this.onMove);
     this.viewport.removeEventListener("pointerup", this.onUp);
@@ -276,11 +268,6 @@ export class Board {
 
   // ---------------- 手势 ----------------
 
-  private clearHold() {
-    if (this.holdTimer) clearTimeout(this.holdTimer);
-    this.holdTimer = null;
-  }
-
   private local(e: PointerEvent) {
     const r = this.viewport.getBoundingClientRect();
     return { x: e.clientX - r.left, y: e.clientY - r.top };
@@ -293,13 +280,13 @@ export class Board {
     return cellsOf(p).findIndex((k) => k.x === c.x && k.y === c.y);
   }
 
-  private infoAt(sx: number, sy: number, cell = this.cellAt(sx, sy)): CellInfo {
-    const c = this.store.grid.get(`${cell.x},${cell.y}`);
-    return { x: cell.x, y: cell.y, lines: this.store.linesAt(cell.x, cell.y), ch: c?.ch ?? null, sx, sy };
+  private infoAt(sx: number, sy: number): CellInfo {
+    const { x, y } = this.cellAt(sx, sy);
+    return { x, y, lines: this.store.linesAt(x, y) };
   }
 
   private onDown = (e: PointerEvent) => {
-    // 防止触摸结束后的模拟鼠标事件把焦点从长按打开的输入框移走。
+    // 防止盘面触摸生成的模拟鼠标事件抢走输入框焦点。
     if (e.pointerType === "touch") e.preventDefault();
     const pt = this.local(e);
     this.viewport.setPointerCapture(e.pointerId);
@@ -307,9 +294,7 @@ export class Board {
     this.stopCamMotion();
 
     if (this.pointers.size === 2) {
-      this.clearHold();
       if (this.mode === "drag") this.endDrag();
-      this.held = null;
       const [a, b] = [...this.pointers.values()];
       this.pinch = {
         dist: Math.hypot(a.x - b.x, a.y - b.y) || 1,
@@ -325,22 +310,14 @@ export class Board {
 
     this.start = pt;
     this.last = pt;
-    this.downAt = performance.now();
-    this.panSamples = [{ ...pt, t: this.downAt }];
+    this.downAt = e.timeStamp;
+    this.panSamples = [{ ...pt, t: performance.now() }];
     const idx = this.pendingIndexAt(pt.x, pt.y);
     if (idx >= 0) {
       this.beginDrag(pt, idx);
       return;
     }
     this.mode = "maybe";
-    this.requestRender();
-    this.holdTimer = setTimeout(() => {
-      if (this.mode !== "maybe") return;
-      this.mode = "held";
-      this.held = this.cellAt(this.start.x, this.start.y);
-      haptic("hold");
-      this.requestRender();
-    }, LONG_PRESS_MS);
   };
 
   private beginDrag(pt: { x: number; y: number }, grab: number) {
@@ -418,44 +395,11 @@ export class Board {
       }
       case "maybe":
         if (Math.hypot(pt.x - this.start.x, pt.y - this.start.y) > MOVE_TOL) {
-          this.clearHold();
           this.mode = "pan";
           this.last = this.start;
           this.onMove(e);
         }
         return;
-      case "held": {
-        const dx = pt.x - this.start.x;
-        const dy = pt.y - this.start.y;
-        if (Math.hypot(dx, dy) <= MOVE_TOL) return;
-        const cell = this.held!;
-        this.held = null;
-        const lines = this.store.linesAt(cell.x, cell.y);
-        if (lines.length === 0) {
-          this.mode = "pan";
-          this.last = pt;
-          this.requestRender();
-          return;
-        }
-        const line =
-          lines.length === 1 ? lines[0] : (lines.find((l) => axisOf(l.o) === (Math.abs(dx) > Math.abs(dy) ? "h" : "v")) ?? lines[0]);
-        if (this.store.pending) {
-          this.cb.onMessage(t("board.finishPendingFirst"));
-          this.mode = "done";
-          return;
-        }
-        if (!this.store.canEditLine(line)) {
-          this.cb.onMessage(t("board.noPermissionToMove"));
-          this.mode = "done";
-          return;
-        }
-        const idx = this.store.indexInLine(line, cell.x, cell.y);
-        this.store.pickUp(line, idx);
-        this.beginDrag(this.start, idx);
-        this.dragFinger = pt;
-        this.updateDragTarget();
-        return;
-      }
       case "pan": {
         this.zoomFocus = null;
         this.cam.x -= (pt.x - this.last.x) / this.cam.z;
@@ -481,7 +425,6 @@ export class Board {
   private release(e: PointerEvent, cancelled: boolean) {
     if (!this.pointers.has(e.pointerId)) return;
     this.pointers.delete(e.pointerId);
-    this.clearHold();
     if (this.mode === "pinch") {
       this.mode = this.pointers.size === 0 ? "idle" : "done";
       this.requestRender();
@@ -493,15 +436,10 @@ export class Board {
     this.requestRender();
     if (cancelled) {
       if (mode === "drag") this.endDrag();
-      this.held = null;
       return;
     }
-    if (mode === "maybe") {
+    if (mode === "maybe" && e.timeStamp - this.downAt < MAX_TAP_MS) {
       this.cb.onTap(this.infoAt(this.start.x, this.start.y));
-    } else if (mode === "held" && this.held) {
-      const cell = this.held;
-      this.held = null;
-      this.cb.onLongPress(this.infoAt(this.start.x, this.start.y, cell));
     } else if (mode === "drag") {
       this.endDrag();
     } else if (mode === "pan") {
@@ -585,9 +523,8 @@ export class Board {
     const dt = Math.min(64, now - this.lastFrame);
     this.lastFrame = now;
     const cameraAnimating = this.stepCamera(now, dt);
-    const press = this.mode === "maybe" && this.pointers.size === 1 ? { ...this.start, since: this.downAt } : null;
     const zooming = this.mode === "pinch" || !!(this.camAnim && this.camAnim.from.z !== this.camAnim.to.z);
-    const painting = this.renderer.render(now, dt, this.dpr, this.held, press, zooming);
+    const painting = this.renderer.render(now, dt, this.dpr, zooming);
     if (cameraAnimating || painting) this.requestRender();
     this.cb.onFrame();
   }

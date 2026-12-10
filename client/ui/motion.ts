@@ -4,9 +4,9 @@ export const reducedMotion =
   typeof matchMedia !== "undefined" && matchMedia("(prefers-reduced-motion: reduce)").matches;
 
 /** 震动反馈（iOS Safari 不支持时静默忽略） */
-export function haptic(kind: "tick" | "light" | "success" | "error" | "hold") {
+export function haptic(kind: "tick" | "light" | "success" | "error") {
   if (reducedMotion || typeof navigator === "undefined" || !navigator.vibrate) return;
-  const pattern = { tick: 4, light: 8, hold: 14, success: [10, 40, 16], error: [24, 50, 24] }[kind];
+  const pattern = { tick: 4, light: 8, success: [10, 40, 16], error: [24, 50, 24] }[kind];
   try {
     navigator.vibrate(pattern);
   } catch {

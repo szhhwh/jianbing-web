@@ -12,14 +12,13 @@ import { GlyphAtlas } from "./GlyphAtlas";
 import { Labels } from "./Labels";
 import { Painter } from "./Painter";
 import { PreparationBudget } from "./PreparationBudget";
-import { arc, dashedRoundRect, hatch, roundRect, type BoardView, type Geom, type Point } from "./shapes";
-import { CELL, COLORS, DUR, FONT_SCALE, GLYPH_SIZE, lerp, LONG_PRESS_MS, M, RING_DELAY } from "./style";
+import { dashedRoundRect, hatch, roundRect, type BoardView, type Geom } from "./shapes";
+import { CELL, COLORS, DUR, FONT_SCALE, GLYPH_SIZE, lerp, M } from "./style";
 
 const CAMERA_QUIET_MS = 120;
 const LOD_MARGIN = 1; // CSS pixel of hysteresis on each side of the settled boundary.
 const OVERVIEW_MAX_DPR = 1.5;
 
-type Press = Point & { since: number };
 type AnimationProgress = { a: LineAnim; t: number };
 type PlacementCheck = RoomStore["pendingCheck"];
 
@@ -37,7 +36,7 @@ interface FrameState {
   dpr: number;
   bounds: Bounds;
   prog: ReadonlyMap<string, AnimationProgress>;
-  highlighted: ReadonlySet<string>;
+  selectedId: string | undefined;
   source: string | undefined;
   me: string | undefined;
   /** Lines drawn every frame instead of from the cached tiles. */
@@ -234,7 +233,7 @@ export class BoardRenderer {
   }
 
   /** Draw one frame and report whether an animation still needs the next one. */
-  render(now: number, dt: number, dpr: number, held: Point | null, press: Press | null, gesture: boolean): boolean {
+  render(now: number, dt: number, dpr: number, gesture: boolean): boolean {
     const { store, view, renderer } = this;
     const { cam, w, h } = view;
     if (!renderer || this.contextLost || w <= 0 || h <= 0) return false;
@@ -265,20 +264,18 @@ export class BoardRenderer {
     };
     const prog = this.lineProgress(now, bounds);
     this.ghosts = this.ghosts.filter((g) => now - g.start < DUR.ghost);
-    const heldLines = held ? store.linesAt(held.x, held.y).map((l) => l.id) : [];
     const pending = store.pending;
-    const emptyHold = held && heldLines.length === 0 ? held : null;
-    const highlighted = new Set(heldLines);
-    if (store.selected) highlighted.add(store.selected.lineId);
+    const selectedId = store.selected?.lineId;
     const source = pending?.sourceId;
-    const special = new Set([...prog.keys(), ...highlighted]);
+    const special = new Set(prog.keys());
+    if (selectedId) special.add(selectedId);
     if (source) special.add(source);
     const fontPx = Math.round(s * FONT_SCALE);
     // Existing blocks keep their textures. Newly exposed detail uses one preview
     // size based on the point where text first becomes useful on this surface.
     const rasterPx = zooming ? Math.round(GLYPH_SIZE * FONT_SCALE) : fontPx;
     const frame: FrameState = {
-      z, s, dpr: resolution, bounds, prog, highlighted, source, me: store.me?.userId, special,
+      z, s, dpr: resolution, bounds, prog, selectedId, source, me: store.me?.userId, special,
       overview, fontPx, glyphSize: GlyphAtlas.sizeFor(Math.max(1, rasterPx) * resolution),
       zooming, glyphBudget: new PreparationBudget(zooming), pendingGlyphs: false,
     };
@@ -296,7 +293,7 @@ export class BoardRenderer {
     this.under.end();
     this.over.begin();
     this.drawSpecialGlyphs(frame);
-    const overlayAnimating = this.drawOverlays(now, dt, frame, pending, emptyHold, press);
+    const overlayAnimating = this.drawOverlays(now, dt, frame, pending);
     this.over.end();
 
     const focus = view.zoomFocus;
@@ -306,7 +303,7 @@ export class BoardRenderer {
       canPrepare: !resizing,
       focus: hasFocus ? focus : cam,
       inkKey: (tile) => this.inkKey(tile, frame),
-      bandKey: (tile) => this.bandKey(tile, frame),
+      bandKey: (tile) => `${tile.version}|${frame.me}`,
       include: (cell) => this.isStaticCell(cell, prog, source),
       drawBand: (g, entry, z, ax, ay) => this.drawBand(g, null, entry, z, ax, ay, 1, false, frame.me),
     }, store.grid, frame.glyphBudget);
@@ -348,12 +345,6 @@ export class BoardRenderer {
   }
 
   // ---------------- 静态分块 ----------------
-
-  private bandKey(tile: Tile, frame: FrameState) {
-    let key = `${tile.version}|${frame.me}`;
-    for (const id of frame.special) if (this.tiles.touches(tile, id)) key += `|${id}`;
-    return key;
-  }
 
   private inkKey(tile: Tile, frame: FrameState) {
     let key = String(tile.version);
@@ -449,11 +440,11 @@ export class BoardRenderer {
   }
 
   private drawSpecialBands(frame: FrameState) {
-    const { z, prog, highlighted, source, me } = frame;
+    const { z, prog, selectedId, source, me } = frame;
     const { ax, ay } = this.offset;
     for (const entry of this.specialLines(frame)) {
       const id = entry.line.id;
-      const hi = highlighted.has(id);
+      const hi = selectedId === id;
       const pa = prog.get(id);
       let alpha = source === id ? 0.22 : 1;
       if (pa?.a.kind === "appear") alpha *= ease.outCubic(clamp01(pa.t * 2));
@@ -565,7 +556,7 @@ export class BoardRenderer {
     }
   }
 
-  private drawOverlays(now: number, dt: number, frame: FrameState, pending: Pending | null, emptyHold: Point | null, press: Press | null) {
+  private drawOverlays(now: number, dt: number, frame: FrameState, pending: Pending | null) {
     const { store, view, over } = this;
     const { s, z } = frame;
     let animating = false;
@@ -596,27 +587,6 @@ export class BoardRenderer {
     if (store.selected && !pending) {
       const p = view.toScreen((store.selected.x + 0.5) * CELL, (store.selected.y + 0.5) * CELL);
       over.g().circle(p.x, p.y + s * 0.42, Math.max(2, s * 0.05)).fill(accent(0.9));
-    }
-
-    // ---- 长按进度环 ----
-    if (press !== null) {
-      animating = true;
-      const el = now - press.since;
-      if (el > RING_DELAY) {
-        const t = clamp01((el - RING_DELAY) / (LONG_PRESS_MS - RING_DELAY));
-        const { x, y } = press;
-        const g = over.g();
-        g.circle(x, y, 30).stroke({ ...accent(0.18), width: 4 });
-        if (t > 0) {
-          arc(g, x, y, 30, -Math.PI / 2, -Math.PI / 2 + t * Math.PI * 2);
-          g.stroke({ ...accent(0.85), width: 4 });
-        }
-      }
-    }
-    if (emptyHold) {
-      const p = view.toScreen(emptyHold.x * CELL, emptyHold.y * CELL);
-      const g = over.g();
-      if (dashedRoundRect(g, p.x + 2, p.y + 2, s - 4, s - 4, s * 0.2, 5, 4)) g.stroke({ ...accent(0.9), width: 2 });
     }
 
     // ---- 他人正在拖动的影子块 ----

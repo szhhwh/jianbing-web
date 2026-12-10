@@ -9,7 +9,7 @@ const execFile = promisify(spawn);
 const base = new URL(process.argv[2] ?? "http://127.0.0.1:4187");
 assert.ok(["localhost", "127.0.0.1", "[::1]"].includes(base.hostname), "Use a local test server");
 
-async function withPoemBoard(check, device) {
+async function withPoemBoard(check, { device, fixture } = {}) {
   const session = `jianbing-renderer-${randomUUID().slice(0, 8)}`;
   const browser = async (...args) => {
     const { stdout } = await execFile("agent-browser", ["--session", session, ...args], { timeout: 30_000 });
@@ -25,7 +25,8 @@ async function withPoemBoard(check, device) {
     return response.data.result;
   };
   const click = (name) => browser("find", "role", "button", "click", "--name", name, "--exact");
-  const waitForPoem = () => browser("wait", "--fn", `document.querySelector(".room-title .s")?.textContent.includes("1 句")`);
+  const waitForPoem = (count = 1) => browser("wait", "--fn",
+    `document.querySelector(".room-title .s")?.textContent.includes("${count} 句")`);
   const boardPixels = async () => {
     await evaluate(async () => {
       await document.fonts.ready;
@@ -64,15 +65,20 @@ async function withPoemBoard(check, device) {
     if (device) await browser("set", "device", device);
     else await browser("set", "viewport", "390", "844");
     await click("新建诗盘");
-    await browser("fill", "#board-name", "字形缓存回归");
+    await browser("fill", "#board-name", "盘面渲染回归");
     await click("创建");
-    await click("写一句诗");
-    await browser("fill", ".composer input", "春江潮水连海平");
-    await click("生成活字");
-    await click("落子");
-    await waitForPoem();
+    await waitForPoem(0);
+    let count = 1;
+    if (fixture) count = await evaluate(fixture);
+    else {
+      await click("写一句诗");
+      await browser("fill", ".composer input", "春江潮水连海平");
+      await click("生成活字");
+      await click("落子");
+      await waitForPoem();
+    }
     await browser("reload");
-    await waitForPoem();
+    await waitForPoem(count);
     await browser("wait", ".board-canvas");
     await check({ browser, click, evaluate, boardPixels });
     assert.doesNotMatch(await browser("errors"), /\S/);
@@ -171,5 +177,136 @@ test("overview keeps the WebGL canvas and draws squares at reduced resolution", 
     await browser("wait", "--fn", `${savedCamera}?.z > 0.64`);
     assert.ok((await boardPixels()).ink > 100);
     assert.deepEqual(await canvasInfo(), detail);
-  }, "iPhone 14");
+  }, { device: "iPhone 14" });
 });
+
+test("selecting and clearing a line keep other bands visible on the first frame", async () => {
+  await withPoemBoard(async ({ evaluate }) => {
+    const result = await evaluate(async () => {
+      const surface = document.querySelector(".board-surface");
+      const canvas = document.querySelector(".board-canvas");
+      const { width, height } = surface.getBoundingClientRect();
+      const screen = (x, y) => [width / 2 + (x - 16) * 44, height / 2 + (y - 8.5) * 44];
+      const probe = document.createElement("canvas");
+      probe.width = 3;
+      probe.height = 1;
+      const ctx = probe.getContext("2d", { willReadFrequently: true });
+      const hasBand = ([r, g, b, a]) =>
+        a === 255 && Math.abs(r - 237) <= 1 && Math.abs(g - 219) <= 1 && Math.abs(b - 206) <= 1;
+      function sample() {
+        // Read in the same rAF as the board render, before WebGL presents its buffer.
+        return new Promise((resolve) => requestAnimationFrame(() => {
+          [[13.2, 12.2], [18.2, 12.2], [14.2, 8.2]].forEach(([x, y], i) => {
+            const [sx, sy] = screen(x, y);
+            ctx.clearRect(i, 0, 1, 1);
+            const px = Math.round(sx * canvas.width / width);
+            const py = Math.round(sy * canvas.height / height);
+            ctx.drawImage(canvas, px, py, 1, 1, i, 0, 1, 1);
+          });
+          resolve(Array.from({ length: 3 }, (_, i) => [...ctx.getImageData(i, 0, 1, 1).data]));
+        }));
+      }
+      function tap(x, y) {
+        const [clientX, clientY] = screen(x, y);
+        // Synthetic pointers never register with the browser's pointer capture API.
+        surface.setPointerCapture = () => {};
+        for (const type of ["pointerdown", "pointerup"]) {
+          surface.dispatchEvent(new PointerEvent(type, { pointerId: 1, pointerType: "touch", clientX, clientY }));
+        }
+        return sample();
+      }
+      let before;
+      for (let i = 0; i < 60; i++) {
+        surface.dispatchEvent(new WheelEvent("wheel", { cancelable: true }));
+        before = await sample();
+        if (before.every(hasBand)) break;
+      }
+      const selected = await tap(14.5, 8.5);
+      const menu = document.querySelector(".sel-bar");
+      const menuText = menu?.querySelector(".sel-head b")?.textContent;
+      const menuVisible = menu && getComputedStyle(menu).visibility === "visible";
+      const cleared = await tap(14.5, 7.5);
+      return { before, ready: before.every(hasBand), selected, cleared, menuText, menuVisible, menuClosed: !document.querySelector(".sel-bar") };
+    });
+    assert.ok(result.ready, `Expected all three sampled bands to be ready, got ${JSON.stringify(result.before)}`);
+    assert.equal(result.menuText, "春江潮水");
+    assert.ok(result.menuVisible);
+    assert.notDeepEqual(result.selected[2], result.before[2], "Expected the tapped band to highlight");
+    assert.deepEqual(result.selected.slice(0, 2), result.before.slice(0, 2), "Opening the menu changed unrelated bands");
+    assert.ok(result.menuClosed);
+    assert.deepEqual(result.cleared, result.before, "Closing the menu changed the board");
+  }, { device: "iPhone 14", fixture: denseBoard });
+});
+
+test("a sustained touch leaves the board idle until the finger moves", async () => {
+  await withPoemBoard(async ({ browser, evaluate }) => {
+    const result = await evaluate(async () => {
+      const surface = document.querySelector(".board-surface");
+      const { width, height } = surface.getBoundingClientRect();
+      surface.setPointerCapture = () => {};
+      async function press(row, duration = 0, dx = 0) {
+        const pointer = {
+          pointerId: 1, pointerType: "touch", clientX: width / 2 - 66, clientY: height / 2 + row * 44,
+        };
+        surface.dispatchEvent(new PointerEvent("pointerdown", pointer));
+        if (duration) await new Promise((resolve) => setTimeout(resolve, duration));
+        if (dx) {
+          pointer.clientX += dx;
+          surface.dispatchEvent(new PointerEvent("pointermove", pointer));
+        }
+        surface.dispatchEvent(new PointerEvent("pointerup", pointer));
+        await new Promise((resolve) => requestAnimationFrame(resolve));
+      }
+      await press(0, 650);
+      const actionsAfterHold = !!document.querySelector(".sel-bar");
+      await press(0);
+      const actionsAfterTap = !!document.querySelector(".sel-bar");
+      await press(-1);
+      await press(-1, 650);
+      const composerAfterHold = !!document.querySelector(".composer input");
+      await press(0, 650, 44);
+      const pendingAfterDrag = !!document.querySelector(".pending-bar");
+      return { actionsAfterHold, actionsAfterTap, composerAfterHold, pendingAfterDrag };
+    });
+    assert.deepEqual(result, {
+      actionsAfterHold: false, actionsAfterTap: true, composerAfterHold: false, pendingAfterDrag: false,
+    });
+    const savedCamera = `JSON.parse(localStorage.getItem("jb:cam:local:guest:" + location.pathname.split("/").at(-1)))`;
+    await browser("wait", "--fn", `${savedCamera}?.x < 16 * 44`);
+  }, { device: "iPhone 14", fixture: denseBoard });
+});
+
+async function denseBoard() {
+  const boardId = location.pathname.split("/").at(-1);
+  const lines = [];
+  const add = (x, y, text) => lines.push({
+    id: `line-${x}-${y}`, x, y, text, o: "h", authorId: "local:guest",
+    version: 1, createdAt: 1, updatedAt: 1, deleted: false,
+  });
+  // One selected band crosses two tiles whose combined geometry exceeds a frame's preparation budget.
+  add(14, 8, "春江潮水");
+  for (let y = 0; y < 16; y++) {
+    if (y === 7 || y === 8) continue;
+    for (let x = 0; x < 32; x += 2) add(x, y, "江月");
+  }
+  const db = await new Promise((resolve, reject) => {
+    const request = indexedDB.open("jianbing-guest");
+    request.onsuccess = () => resolve(request.result);
+    request.onerror = () => reject(request.error);
+  });
+  try {
+    await new Promise((resolve, reject) => {
+      const tx = db.transaction(["boards", "board_catalog"], "readwrite");
+      tx.objectStore("boards").put({ lines, seq: lines.length, lastOpId: null }, boardId);
+      const catalog = tx.objectStore("board_catalog");
+      const entry = catalog.get(boardId);
+      entry.onsuccess = () => catalog.put({ ...entry.result, lineCount: lines.length });
+      tx.oncomplete = resolve;
+      tx.onabort = () => reject(tx.error);
+    });
+  } finally {
+    db.close();
+  }
+  localStorage.setItem(`jb:cam:local:guest:${boardId}`, JSON.stringify({ x: 16 * 44, y: 8.5 * 44, z: 1 }));
+  return lines.length;
+}

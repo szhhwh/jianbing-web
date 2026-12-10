@@ -139,7 +139,6 @@ export function GuestPage({ boardId }: { boardId: string }) {
 }
 
 type Target =
-  | { kind: "cell"; x: number; y: number }
   | { kind: "align"; x: number; y: number; ch: string; o: Orientation }
   | { kind: "edit"; lineId: string; original: string; grab: number };
 
@@ -194,9 +193,7 @@ function RoomView(props: {
     store.onToast = (m, k) => toast(m, k);
     const board = new Board(boardViewportRef.current!, store, {
       onTap: (info) => handleTap(info),
-      onLongPress: (info) => handleLongPress(info),
       onFrame: () => positionBars(),
-      onMessage: (m) => toast(m, "error"),
     });
     boardRef.current = board;
     let occlusion: ViewportOcclusion = { top: 0, bottom: 0 };
@@ -312,7 +309,7 @@ function RoomView(props: {
     });
     inputRef.current?.focus({ preventScroll: true });
     if (nextTarget?.kind === "edit") inputRef.current?.select();
-    if (nextTarget && nextTarget.kind !== "edit") boardRef.current?.focusCell(nextTarget.x, nextTarget.y);
+    if (nextTarget?.kind === "align") boardRef.current?.focusCell(nextTarget.x, nextTarget.y);
   }
 
   function closeComposer() {
@@ -344,15 +341,6 @@ function RoomView(props: {
     if (store.pending) return;
     if (info.lines.length) selectAt(info);
     else store.clearSelection();
-  }
-
-  function handleLongPress(info: CellInfo) {
-    if (info.lines.length === 0) {
-      if (store.pending) return toast(t("room.finishPendingFirst"), "error");
-      openComposer({ kind: "cell", x: info.x, y: info.y });
-      return;
-    }
-    selectAt(info);
   }
 
   function generate() {
@@ -404,8 +392,6 @@ function RoomView(props: {
         grab: idx,
         align: { x: target.x, y: target.y, ch: target.ch, indices, i: 0 },
       });
-    } else if (target?.kind === "cell") {
-      store.createPending({ text: norm.text, o: orient, x: target.x, y: target.y, grab: 0 });
     } else {
       const c = board.centerCell();
       const grab = Math.floor((n - 1) / 2);
@@ -533,8 +519,6 @@ function RoomView(props: {
         <div class="empty-hint">
           <div class="big">{t("room.emptyTitle")}</div>
           {t("room.emptyHint")}
-          <br />
-          <span>{t("room.emptySubHint")}</span>
         </div>
       )}
 
@@ -654,12 +638,10 @@ function RoomView(props: {
           <div class="composer-panel" key="panel">
             {target && (
               <div class="composer-target">
-                {target.kind === "cell"
-                  ? t("room.targetCell")
-                  : target.kind === "align"
-                    ? t("room.targetAlign", { ch: target.ch })
-                    : t("room.targetEdit", { original: target.original })}
-                {target.kind !== "edit" && (
+                {target.kind === "align"
+                  ? t("room.targetAlign", { ch: target.ch })
+                  : t("room.targetEdit", { original: target.original })}
+                {target.kind === "align" && (
                   <button
                     class="composer-target-clear"
                     onPointerDown={(e) => e.preventDefault()}
@@ -709,7 +691,7 @@ function RoomView(props: {
                   }}
                 />
                 <SuggestToggle on={suggestOn} onChange={setSuggestOn} />
-                {!target || target.kind === "cell" ? (
+                {!target && (
                   <OrientSeg
                     o={orient}
                     onPick={(a) => {
@@ -717,7 +699,7 @@ function RoomView(props: {
                       setOrient(axisOf(orient) === a ? flipped(orient) : rotated(orient));
                     }}
                   />
-                ) : null}
+                )}
               </div>
               <div class="composer-foot">
                 <button class="btn small ghost" onPointerDown={(e) => e.preventDefault()} onClick={closeComposer}>

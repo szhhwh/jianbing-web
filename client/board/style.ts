@@ -1,8 +1,6 @@
 import { reducedMotion } from "../ui/motion";
 
 export const CELL = 44;
-export const LONG_PRESS_MS = 450;
-export const RING_DELAY = 140;
 /** Below this cell size in CSS pixels, glyphs become overview squares. */
 export const GLYPH_SIZE = 14;
 /** Font size as a fraction of the cell, and the baseline offset below the cell center. */

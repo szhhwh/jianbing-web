@@ -1368,9 +1368,6 @@ a {
   letter-spacing: 3px;
   animation: breathe 3.2s ease-in-out infinite;
 }
-.empty-hint span {
-  font-size: 14px;
-}
 @keyframes breathe {
   0%,
   100% {

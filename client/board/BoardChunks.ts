@@ -36,7 +36,7 @@ interface TileDrawing {
   cells: TileCell[];
   blocks: InkBlock[];
   overview?: Graphics;
-  bands?: Graphics;
+  bands?: Container<Graphics>;
   bandKey?: string;
   bandZoom?: number;
 }
@@ -92,9 +92,9 @@ export class BoardChunks {
       group.scale.set(z);
     }
 
-    const bandNodes: Graphics[] = [];
+    const bandNodes: Container[] = [];
     const inkNodes: Container[] = [];
-    const visible: Array<{ tile: Tile; drawing: TileDrawing; blocks: InkBlock[] }> = [];
+    const visible: Array<{ tile: Tile; drawing: TileDrawing; blocks: InkBlock[]; lines: readonly IndexedLine[] }> = [];
     const queue: Preparation[] = [];
     const fontScale = frame.fontPx / (z * frame.glyphSize);
     for (const tile of this.tiles.tilesNear(bounds, !overview)) {
@@ -113,31 +113,30 @@ export class BoardChunks {
       }
 
       const blocks = drawing.blocks.filter((block) => intersects(block.bounds, bounds));
-      visible.push({ tile, drawing, blocks });
+      const { lines, extent } = this.tiles.anchored(tile);
+      visible.push({ tile, drawing, blocks, lines });
       const bandKey = frame.bandKey(tile);
       if (drawing.bandKey !== bandKey) {
-        drawing.bands?.destroy();
+        drawing.bands?.destroy({ children: true, context: true });
         drawing.bands = undefined;
         drawing.bandKey = bandKey;
       }
-      if (!drawing.bands || (!zooming && drawing.bandZoom !== z)) {
-        const lines = this.tiles.anchored(tile).lines;
-        if (lines.length) {
-          const target = drawing;
-          queue.push({ upgrade: !!target.bands, distance: this.distance(this.tiles.anchored(tile).extent, frame.focus),
-            run: (budget) => {
-              if (!budget.take(lines.length * 4)) return false;
-              const bands = target.bands ??= new Graphics();
-              bands.clear();
-              for (const entry of lines) {
-                if (!frame.special.has(entry.line.id)) frame.drawBand(bands, entry, z, -tile.x * CELL * z, -tile.y * CELL * z);
-              }
-              bands.scale.set(1 / z);
-              target.bandZoom = z;
-              return true;
-            },
-          });
-        }
+      if (lines.length && (!drawing.bands || (!zooming && drawing.bandZoom !== z))) {
+        const target = drawing;
+        queue.push({
+          upgrade: !!target.bands, distance: this.distance(extent, frame.focus),
+          run: (budget) => {
+            if (!budget.take(lines.length * 4)) return false;
+            const bands = target.bands ??= new Container<Graphics>();
+            lines.forEach((entry, i) => {
+              const band = bands.children[i] ?? bands.addChild(new Graphics());
+              frame.drawBand(band.clear(), entry, z, -tile.x * CELL * z, -tile.y * CELL * z);
+            });
+            bands.scale.set(1 / z);
+            target.bandZoom = z;
+            return true;
+          },
+        });
       }
       for (const block of blocks) {
         const detail = block.detail;
@@ -166,10 +165,15 @@ export class BoardChunks {
       // A completed preview needs a second pass even when it was the last job.
       pending = !!blocked || (!zooming && queue.some((job) => job.size !== undefined && job.size !== frame.glyphSize));
     }
-    for (const { tile, drawing, blocks } of visible) {
+    for (const { tile, drawing, blocks, lines } of visible) {
       if (drawing.bands) {
-        this.position(drawing.bands, tile.x, tile.y);
-        bandNodes.push(drawing.bands);
+        const bands = drawing.bands;
+        // Keep the cached bands ready when lines enter or leave the animated layer.
+        bands.children.forEach((band, i) => {
+          band.visible = !frame.special.has(lines[i].line.id);
+        });
+        this.position(bands, tile.x, tile.y);
+        bandNodes.push(bands);
       }
       for (const block of blocks) {
         const node = block.detail && this.atlas.retain(block.detail.pages) ? block.detail.root :
@@ -310,7 +314,7 @@ export class BoardChunks {
 
   private destroyDrawing(drawing: TileDrawing) {
     drawing.overview?.destroy();
-    drawing.bands?.destroy();
+    drawing.bands?.destroy({ children: true, context: true });
     for (const block of drawing.blocks) this.destroyInk(block);
   }
 

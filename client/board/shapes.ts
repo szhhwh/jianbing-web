@@ -85,11 +85,6 @@ export function hatch(g: Graphics, x: number, y: number, size: number) {
   }
 }
 
-/** Arc of a circle as its own subpath. */
-export function arc(g: Graphics, x: number, y: number, r: number, from: number, to: number) {
-  g.moveTo(x + Math.cos(from) * r, y + Math.sin(from) * r).arc(x, y, r, from, to);
-}
-
 let bleed: Texture | undefined;
 
 /** White radial falloff from full to no opacity; tinted with ink for the glyph bleed. */

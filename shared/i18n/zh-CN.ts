@@ -112,7 +112,7 @@ export const zhCN = {
       "· 相同的字可以共用一格，支持横竖交叉，也能同时与多句在多处交叠；若遇到不同的字则无法放下。",
       "· 不能与已有诗句完全重合，也不能整句被另一句包含。",
       "· 再次点击「横」或「竖」按钮可切换方向，支持从右到左或从下到上排列。",
-      "· 轻点诗句可移动、旋转、改字、删除，或以选中字接句；长按空白处可直接从该格写起。",
+      "· 轻点诗句可移动、旋转、改字、删除，或以选中字接句。",
       "· 写诗时点亮输入框旁的灯泡，可根据已输入的字从诗词库联想诗句，点击即可填入。",
       "· 单指拖动盘面，双指缩放视图。",
     ] as readonly string[],
@@ -176,8 +176,6 @@ export const zhCN = {
   },
   board: {
     deletedBy: " 删除了",
-    finishPendingFirst: "请先放置或取消当前的诗句",
-    noPermissionToMove: "你没有权限移动这句诗",
     orient: {
       h: "横排",
       hr: "横排·从右到左",
@@ -242,7 +240,6 @@ export const zhCN = {
     more: "更多",
     emptyTitle: "盘面还是空的",
     emptyHint: "点下方「写一句诗」开始摊煎饼",
-    emptySubHint: "也可以长按空白处，从那一格写起",
     zoomIn: "放大",
     zoomOut: "缩小",
     placing: "落子中",
@@ -256,7 +253,6 @@ export const zhCN = {
     alignChar: "接字",
     lockedNote: "房间已锁定",
     onlyOwnerOrAuthorNote: "只有作者和房主可以修改这句",
-    targetCell: "从长按的格子开始写",
     targetAlign: "以「{ch}」字接句：句中需包含这个字",
     targetEdit: "改字：「{original}」，位置不变",
     clearTarget: "清除位置",
