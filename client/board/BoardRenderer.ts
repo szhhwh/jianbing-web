@@ -8,6 +8,7 @@ import { clamp01, ease, haptic } from "../ui/motion";
 import { hashHue } from "./appearance";
 import { BoardTiles, intersects, type Bounds, type IndexedLine, type Tile, type TileCell } from "./BoardTiles";
 import { BoardChunks } from "./BoardChunks";
+import { drawBoardGrid } from "./BoardGrid";
 import { GlyphAtlas } from "./GlyphAtlas";
 import { Labels } from "./Labels";
 import { Painter } from "./Painter";
@@ -286,7 +287,7 @@ export class BoardRenderer {
         this.requestRender();
       }, this.zoomQuietAt - now);
     }
-    this.drawGrid(frame);
+    drawBoardGrid(this.grid, view, bounds, store.size);
     this.under.begin();
     this.drawSpecialBands(frame);
     this.drawGhosts(now, frame);
@@ -405,27 +406,6 @@ export class BoardRenderer {
   private get offset() {
     const { cam, w, h } = this.view;
     return { ax: w / 2 - cam.x * cam.z, ay: h / 2 - cam.y * cam.z };
-  }
-
-  private drawGrid({ s }: FrameState) {
-    const { view, grid: g } = this;
-    const { w, h } = view;
-    g.clear();
-    if (s >= 18) {
-      const tl = view.toWorld(0, 0);
-      const br = view.toWorld(w, h);
-      for (let x = Math.floor(tl.x / CELL) - 1; x <= Math.ceil(br.x / CELL) + 1; x++) {
-        const sx = Math.round(view.toScreen(x * CELL, 0).x) + 0.5;
-        g.moveTo(sx, 0).lineTo(sx, h);
-      }
-      for (let y = Math.floor(tl.y / CELL) - 1; y <= Math.ceil(br.y / CELL) + 1; y++) {
-        const sy = Math.round(view.toScreen(0, y * CELL).y) + 0.5;
-        g.moveTo(0, sy).lineTo(w, sy);
-      }
-      g.stroke({ color: COLORS.grid, width: 1 });
-    }
-    const o = view.toScreen(0, 0);
-    g.circle(o.x, o.y, Math.max(2, 3 * view.cam.z)).fill(COLORS.origin);
   }
 
   /** Lines drawn every frame, in placement order. */

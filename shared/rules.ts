@@ -1,4 +1,5 @@
 // 摊煎饼核心规则：前端预览与服务器裁决共用同一份代码。
+import { t, zhCN } from "./i18n";
 
 /**
  * 排布方向：h 从左到右、hr 从右到左、v 从上到下、vr 从下到上。
@@ -24,8 +25,15 @@ export interface Cell {
 
 export type Grid = Map<string, Cell>;
 
-export const BOUND = 2000;
-import { t, zhCN } from "./i18n";
+export type BoardSize = Readonly<{ width: number; height: number }>;
+export const MAX_BOARD_SIDE = 500;
+export const MAX_COORDINATE = 2 ** 31 - 1;
+
+export function isBoardSize(value: unknown): value is BoardSize {
+  if (!value || typeof value !== "object" || !("width" in value) || !("height" in value)) return false;
+  return [value.width, value.height].every((side) =>
+    typeof side === "number" && Number.isInteger(side) && side >= 1 && side <= MAX_BOARD_SIDE);
+}
 
 export const MIN_LEN = 2;
 export const MAX_LEN = 20;
@@ -155,6 +163,7 @@ export function checkPlacement(
   line: Pick<LineGeom, "text" | "o" | "x" | "y">,
   grid: Grid,
   ignoreId?: string,
+  size?: BoardSize,
 ): PlacementResult {
   const conflicts: Conflict[] = [];
   const shares: Array<{ x: number; y: number }> = [];
@@ -164,7 +173,8 @@ export function checkPlacement(
   let covering: string[] | null = null;
 
   for (const c of cells) {
-    if (Math.abs(c.x) > BOUND || Math.abs(c.y) > BOUND) {
+    if (size ? c.x < 0 || c.y < 0 || c.x >= size.width || c.y >= size.height
+      : Math.abs(c.x) > MAX_COORDINATE || Math.abs(c.y) > MAX_COORDINATE) {
       conflicts.push({ x: c.x, y: c.y, reason: "BOUNDS" });
       covering = [];
       continue;

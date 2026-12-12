@@ -1,7 +1,7 @@
 // 房间 WebSocket 协议与共享类型。
 import * as v from "valibot";
 import { zhCN } from "./i18n";
-import type { Orientation, LineReason, Conflict } from "./rules";
+import { MAX_COORDINATE, type BoardSize, type Orientation, type LineReason, type Conflict } from "./rules";
 
 export interface Line {
   id: string;
@@ -38,6 +38,7 @@ export interface RoomSettings {
 export type BoardInfo = {
   id: string;
   name: string;
+  readonly size?: BoardSize;
   lineCount: number;
   createdAt: number | null;
   savedAt: number | null;
@@ -69,18 +70,19 @@ export interface Presence {
 // ---------- 客户端 → 服务器 ----------
 
 const int = v.pipe(v.number(), v.integer(), v.minValue(-100000), v.maxValue(100000));
+const coordinate = v.pipe(v.number(), v.integer(), v.minValue(-MAX_COORDINATE), v.maxValue(MAX_COORDINATE));
 const orient = v.picklist(["h", "hr", "v", "vr"]);
 const idStr = v.pipe(v.string(), v.minLength(1), v.maxLength(64));
 
 export const OpSchema = v.variant("kind", [
-  v.object({ kind: v.literal("place"), text: v.pipe(v.string(), v.maxLength(200)), o: orient, x: int, y: int }),
+  v.object({ kind: v.literal("place"), text: v.pipe(v.string(), v.maxLength(200)), o: orient, x: coordinate, y: coordinate }),
   v.object({
     kind: v.literal("move"),
     lineId: idStr,
     baseVersion: int,
     o: orient,
-    x: int,
-    y: int,
+    x: coordinate,
+    y: coordinate,
     text: v.optional(v.pipe(v.string(), v.maxLength(200))),
   }),
   v.object({ kind: v.literal("delete"), lineId: idStr, baseVersion: int }),
@@ -93,7 +95,7 @@ export const ClientMsgSchema = v.variant("t", [
   v.object({
     t: v.literal("presence"),
     p: v.object({
-      drag: v.nullable(v.object({ text: v.pipe(v.string(), v.maxLength(200)), o: orient, x: int, y: int })),
+      drag: v.nullable(v.object({ text: v.pipe(v.string(), v.maxLength(200)), o: orient, x: coordinate, y: coordinate })),
     }),
   }),
 ]);

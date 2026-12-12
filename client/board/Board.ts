@@ -4,6 +4,7 @@ import type { Line } from "../../shared/protocol";
 import type { RoomStore } from "../room/store";
 import { clamp01, ease, reducedMotion } from "../ui/motion";
 import { BoardRenderer } from "./BoardRenderer";
+import { fixedBoardZoom } from "./layout";
 import { CELL, lerp } from "./style";
 
 export { CELL } from "./style";
@@ -112,6 +113,7 @@ export class Board {
   }
 
   private loadCam() {
+    if (this.store.readOnly) return;
     try {
       const c = JSON.parse(localStorage.getItem(this.camKey) ?? "null");
       if (c && Number.isFinite(c.x) && Number.isFinite(c.y) && Number.isFinite(c.z)) this.cam = c;
@@ -121,6 +123,7 @@ export class Board {
   }
 
   get hasSavedCam() {
+    if (this.store.readOnly) return false;
     try {
       return localStorage.getItem(this.camKey) !== null;
     } catch {
@@ -129,8 +132,14 @@ export class Board {
   }
 
   private camChanged() {
+    const size = this.store.size;
+    if (size) {
+      const offset = (this.insets.top - this.insets.bottom) / (2 * this.cam.z);
+      this.cam.x = Math.max(CELL / 2, Math.min(this.cam.x, (size.width - 0.5) * CELL));
+      this.cam.y = Math.max(CELL / 2, Math.min(this.cam.y + offset, (size.height - 0.5) * CELL)) - offset;
+    }
     this.requestRender();
-    if (this.camSaveTimer) return;
+    if (this.camSaveTimer || this.store.readOnly) return;
     this.camSaveTimer = setTimeout(() => {
       this.camSaveTimer = null;
       this.saveCam();
@@ -138,7 +147,7 @@ export class Board {
   }
 
   private saveCam() {
-    if (this.store.boardDeleted) return;
+    if (this.store.boardDeleted || !this.store.synced) return;
     try {
       localStorage.setItem(this.camKey, JSON.stringify(this.cam));
     } catch {
@@ -186,6 +195,10 @@ export class Board {
 
   /** 可视区域中心所在的格子（扣除顶栏底栏） */
   centerCell() {
+    const size = this.store.size;
+    if (size && size.width * CELL * this.cam.z <= this.w && size.height * CELL * this.cam.z <= this.h) {
+      return { x: Math.floor(size.width / 2), y: Math.floor(size.height / 2) };
+    }
     const sy = this.insets.top + (this.h - this.insets.top - this.insets.bottom) / 2;
     return this.cellAt(this.w / 2, sy);
   }
@@ -197,9 +210,14 @@ export class Board {
     this.animateCam({ x: (x + 0.5) * CELL, y: (y + 0.5) * CELL - (targetSy - this.h / 2) / z, z });
   }
 
+  private get minZoom() {
+    const size = this.store.size;
+    return size ? Math.min(MIN_Z, fixedBoardZoom(size, this.w, this.h - this.insets.top - this.insets.bottom)) : MIN_Z;
+  }
+
   zoomBy(f: number, sx = this.w / 2, sy = this.h / 2, animate = false) {
     const base = this.camAnim ? this.camAnim.to : this.cam;
-    const z = Math.min(MAX_Z, Math.max(MIN_Z, base.z * f));
+    const z = Math.min(MAX_Z, Math.max(this.minZoom, base.z * f));
     const focus = this.toWorld(sx, sy, base);
     const to = { x: focus.x - (sx - this.w / 2) / z, y: focus.y - (sy - this.h / 2) / z, z };
     if (animate) this.animateCam(to, 260 * M, focus);
@@ -211,18 +229,20 @@ export class Board {
     }
   }
 
-  fitAll() {
-    const lines = [...this.store.lines.values()];
+  fitAll(immediate = false) {
+    const { lines, size } = this.store;
     const usableH = Math.max(100, this.h - this.insets.top - this.insets.bottom);
     let to: Cam;
-    if (lines.length === 0) {
+    if (size) {
+      to = { x: size.width * CELL / 2, y: size.height * CELL / 2, z: fixedBoardZoom(size, this.w, usableH) };
+    } else if (!lines.size) {
       to = { x: CELL / 2, y: CELL / 2, z: 1 };
     } else {
       let x0 = Infinity,
         y0 = Infinity,
         x1 = -Infinity,
         y1 = -Infinity;
-      for (const l of lines) {
+      for (const l of lines.values()) {
         const b = lineBounds(l);
         x0 = Math.min(x0, b.x0);
         y0 = Math.min(y0, b.y0);
@@ -236,7 +256,7 @@ export class Board {
     }
     // 补偿顶栏/底栏的不对称遮挡
     to.y -= (this.insets.top - this.insets.bottom) / 2 / to.z;
-    this.animateCam(to);
+    this.animateCam(to, immediate ? 0 : CAMERA_ANIMATION_MS);
   }
 
   /** 任意诗句几何在屏幕上的包围盒 */
@@ -255,8 +275,17 @@ export class Board {
   ensurePendingVisible(actionBarSpace = 0) {
     const r = this.pendingRect();
     if (!r) return;
-    const pad = 32;
+    const pad = this.store.size ? 16 : 32;
     const bottom = this.h - this.insets.bottom - pad - actionBarSpace;
+    if (this.store.size && this.cam.z < 0.5) {
+      const center = this.toWorld((r.left + r.right) / 2, (r.top + r.bottom) / 2);
+      const availableHeight = Math.max(100, bottom - this.insets.top - pad);
+      const zoom = Math.min(1, Math.max(64, this.w - 2 * pad) * this.cam.z / (r.right - r.left),
+        availableHeight * this.cam.z / (r.bottom - r.top));
+      const targetY = this.insets.top + pad + availableHeight / 2;
+      this.animateCam({ x: center.x, y: center.y - (targetY - this.h / 2) / zoom, z: zoom });
+      return;
+    }
     let dx = 0,
       dy = 0;
     if (r.left < pad) dx = r.left - pad;
@@ -386,7 +415,7 @@ export class Board {
         const mx = (a.x + b.x) / 2;
         const my = (a.y + b.y) / 2;
         const c0 = this.pinch.cam;
-        const z = Math.min(MAX_Z, Math.max(MIN_Z, (c0.z * dist) / this.pinch.dist));
+        const z = Math.min(MAX_Z, Math.max(this.minZoom, (c0.z * dist) / this.pinch.dist));
         const wp = this.toWorld(this.pinch.mx, this.pinch.my, c0);
         this.zoomFocus = wp;
         this.cam = { x: wp.x - (mx - this.w / 2) / z, y: wp.y - (my - this.h / 2) / z, z };

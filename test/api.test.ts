@@ -457,6 +457,91 @@ describe("D1 配额耗尽", () => {
 });
 
 describe("房间与联机", () => {
+  it("成员查看非当前盘只读快照，房间与联机连接仍停留在当前盘", async () => {
+    const { owner, roomId, invite } = await setupRoom();
+    const member = await newUser();
+    const outsider = await newUser();
+    const path = `/api/rooms/${roomId}`;
+    const boards = path + "/boards";
+    await api(path + "/join", { cookie: member.cookie, body: { code: invite } });
+    const first = await connect(roomId, member.cookie);
+    await first.next("welcome");
+    const op = { kind: "place", text: "月下独酌", o: "h", x: 0, y: 0 };
+    first.send({ t: "op", opId: "original", op });
+    const original = (await first.next("ack")).line;
+    first.send({ t: "op", opId: "extra", op: { ...op, y: 1 } });
+    const extra = (await first.next("ack")).line;
+    first.send({ t: "op", opId: "remove", op: { kind: "delete", lineId: extra.id, baseVersion: 1 } });
+    await first.next("ack");
+    const size = { width: 4, height: 1 };
+    await api(boards, { cookie: owner.cookie, body: { name: "小盘", size } });
+    const current = (await first.next("boards")).boardState.boards[1];
+    expect(current.size).toEqual(size);
+    await api(`${boards}/${current.id}/activate`, { cookie: owner.cookie, method: "POST" });
+    await first.next("boards");
+    const playing = await connect(roomId, member.cookie, null, current.id);
+    await playing.next("welcome");
+    const view = `${boards}/${FIRST_ROOM_BOARD.id}`;
+    expect((await api(view)).status).toBe(401);
+    expect((await api(view, { cookie: outsider.cookie })).status).toBe(403);
+    expect((await api(`${boards}/missing`, { cookie: member.cookie })).status).toBe(404);
+    expect((await api(view, { cookie: member.cookie })).data.lines).toEqual([original]);
+    first.send({ t: "op", opId: "forbidden", op: { kind: "delete", lineId: original.id, baseVersion: 1 } });
+    expect((await first.next("boards")).boardState.activeBoardId).toBe(current.id);
+    playing.send({ t: "op", opId: "outside", op: { ...op, y: 1 } });
+    expect((await playing.next("reject")).reason).toBe("BOUNDS");
+    playing.send({ t: "op", opId: "active", op: { ...op, text: "床前明月" } });
+    expect((await playing.next("ack")).line.text).toBe("床前明月");
+    expect((await api(view, { cookie: member.cookie })).data.lines).toEqual([original]);
+    expect((await api(path, { cookie: member.cookie })).data.boardState.activeBoardId).toBe(current.id);
+    await api(view, { cookie: owner.cookie, method: "DELETE" });
+    expect((await api(view, { cookie: member.cookie })).status).toBe(404);
+    first.ws.close();
+    playing.ws.close();
+  });
+
+  it("首盘尺寸不可修改，重启后仍限制放置、旋转、改字和恢复", async () => {
+    const owner = await newUser();
+    const cookie = owner.cookie;
+    const size = { width: 500, height: 500 };
+    const created = await api("/api/rooms", { cookie, body: { name: "固定首盘", size } });
+    const roomId = created.data.room.id;
+    const path = `/api/rooms/${roomId}/boards/${FIRST_ROOM_BOARD.id}`;
+    expect((await api(path, { cookie, method: "PATCH", body: { name: "改大小", size: { width: 1, height: 1 } } })).status).toBe(400);
+    expect((await api(path, { cookie, method: "PATCH", body: { name: "改名字" } })).status).toBe(200);
+    const socket = await connect(roomId, cookie);
+    expect((await socket.next("welcome")).boardState.boards[0]).toMatchObject({ name: "改名字", size });
+    socket.send({ t: "op", opId: "edge", op: { kind: "place", text: "𠮷月", o: "h", x: 498, y: 499 } });
+    const placed = await socket.next("ack");
+    await evictDurableObject(env.ROOM.getByName(roomId), { webSockets: "close" });
+    const resumed = await connect(roomId, cookie, placed.seq);
+    expect(await resumed.next("welcome")).toMatchObject({ full: false, boardState: { boards: [{ size }] } });
+    const move = { kind: "move", lineId: placed.line.id, baseVersion: 1, x: 498, y: 499, o: "h" };
+    for (const [opId, change] of [["move", { x: 499 }], ["rotate", { o: "v" }], ["edit", { text: "明月光" }]] as const) {
+      resumed.send({ t: "op", opId, op: { ...move, ...change } });
+      expect((await resumed.next("reject")).reason).toBe("BOUNDS");
+    }
+    resumed.send({ t: "op", opId: "delete", op: { kind: "delete", lineId: placed.line.id, baseVersion: 1 } });
+    await resumed.next("ack");
+    resumed.send({ t: "op", opId: "restore", op: { kind: "restore", lineId: placed.line.id, baseVersion: 2 } });
+    expect((await resumed.next("ack")).line).toMatchObject({ text: "𠮷月", x: 498, y: 499 });
+    resumed.ws.close();
+  });
+
+  it("新房间和新诗盘都只接受宽高各为 1 到 500 的整数", async () => {
+    const { owner, roomId } = await setupRoom();
+    const cookie = owner.cookie;
+    const path = `/api/rooms/${roomId}/boards`;
+    for (const size of [null, {}, 2, { width: 2 }, { width: 0, height: 1 }, { width: 2, height: 1.5 },
+      { width: 501, height: 1 }, { width: 1, height: 501 }, { width: "5", height: 5 }]) {
+      for (const endpoint of ["/api/rooms", path]) {
+        expect((await api(endpoint, { cookie, body: { name: "无效尺寸", size } })).status).toBe(400);
+      }
+    }
+    expect((await api(path, { cookie, body: { name: "最小", size: { width: 1, height: 1 } } })).status).toBe(201);
+    expect((await api(`/api/rooms/${roomId}`, { cookie })).data.boardState.boards).toHaveLength(2);
+  });
+
   it("仅房主可以创建和切换棋盘，广播、撤销和重连按棋盘隔离", async () => {
     const { owner, roomId, invite } = await setupRoom();
     const member = await newUser();

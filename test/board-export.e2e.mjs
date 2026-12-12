@@ -226,7 +226,26 @@ async function onlineExport(owner, member) {
     && document.querySelector(".board-export-settings [role=alert]")?.textContent.includes("图片尺寸过大")`);
   await browser(owner, "select", "#board-export-resolution", "1");
   await waitFor(owner, 'document.querySelector(".board-export-settings button:enabled")');
+  await closeSheet(owner);
+  await fixtureApi(owner, `${room}/boards`, { name: "新盘", size: { width: 7, height: 3 } }, "POST", 201);
+  const next = (await fixtureApi(owner, room)).boardState.boards.find(board => board.name === "新盘");
+  await fixtureApi(owner, `${room}/boards/${next.id}/activate`, undefined, "POST");
+  await waitCount(owner, 0);
+  await waitCount(member, 0);
+  await browser(member, "click", ".room-title");
+  await click(member, "查看江月小集");
+  await waitFor(member, 'document.querySelector(".preview-bar")');
+  assert.equal(await browser(member, "get", "text", ".room-title .bump"), "6");
+  assert.equal(await evaluate(member, `document.querySelectorAll(".composer input,button.composer-pill,.pending-bar,.spin-ccw:enabled,.spin-cw:enabled").length`), 0);
+  assert.equal((await fixtureApi(member, room)).boardState.activeBoardId, next.id);
+  await openExport(member);
+  assert.equal(await browser(member, "get", "value", "#board-export-title"), "江月小集");
+  await closeSheet(member);
+  await click(member, "返回当前诗盘");
+  await waitCount(member, 0);
+  await waitFor(member, 'document.querySelector("button.composer-pill")');
   assert.doesNotMatch(await browser(owner, "errors"), /\S/);
+  assert.doesNotMatch(await browser(member, "errors"), /\S/);
 }
 
 try {

@@ -9,7 +9,7 @@ const execFile = promisify(spawn);
 const base = new URL(process.argv[2] ?? "http://127.0.0.1:4187");
 assert.ok(["localhost", "127.0.0.1", "[::1]"].includes(base.hostname), "Use a local test server");
 
-async function withPoemBoard(check, { device, fixture } = {}) {
+async function withPoemBoard(check, { device, fixture, size } = {}) {
   const session = `jianbing-renderer-${randomUUID().slice(0, 8)}`;
   const browser = async (...args) => {
     const { stdout } = await execFile("agent-browser", ["--session", session, ...args], { timeout: 30_000 });
@@ -66,11 +66,18 @@ async function withPoemBoard(check, { device, fixture } = {}) {
     else await browser("set", "viewport", "390", "844");
     await click("新建诗盘");
     await browser("fill", "#board-name", "盘面渲染回归");
+    if (size) {
+      await click("固定大小");
+      await browser("fill", "#board-width", String(size.width));
+      await browser("fill", "#board-height", String(size.height));
+    }
     await click("创建");
     await waitForPoem(0);
     let count = 1;
-    if (fixture) count = await evaluate(fixture);
-    else {
+    if (fixture) {
+      await browser("wait", "--fn", `localStorage.getItem("jb:cam:local:guest:" + location.pathname.split("/").at(-1)) !== null`);
+      count = await evaluate(fixture);
+    } else {
       await click("写一句诗");
       await browser("fill", ".composer input", "春江潮水连海平");
       await click("生成活字");
@@ -86,6 +93,29 @@ async function withPoemBoard(check, { device, fixture } = {}) {
     await browser("close");
   }
 }
+
+test("固定盘重载后保留尺寸，整行落子成功，旋转越界无法落子", async () => {
+  await withPoemBoard(async ({ browser, click, evaluate }) => {
+    assert.match(await browser("get", "text", ".room-title .s"), /7 × 3 格/);
+    const tapLine = () => evaluate(() => {
+      const surface = document.querySelector(".board-surface");
+      const bounds = surface.getBoundingClientRect();
+      surface.setPointerCapture = () => {};
+      for (const type of ["pointerdown", "pointerup"]) {
+        surface.dispatchEvent(new PointerEvent(type, {
+          pointerId: 1, pointerType: "touch", clientX: bounds.width / 2, clientY: bounds.height / 2,
+        }));
+      }
+    });
+    await tapLine();
+    await click("改竖排");
+    await click("超出盘面范围");
+    await browser("wait", ".pending-bar .bad");
+    await click("取消");
+    await tapLine();
+    assert.equal(await browser("get", "text", ".sel-head b"), "春江潮水连海平");
+  }, { size: { width: 7, height: 3 } });
+});
 
 async function checkGlyphs(label, invalidate) {
   await withPoemBoard(async ({ evaluate, boardPixels }) => {

@@ -1,4 +1,5 @@
 import { useEffect, useState } from "preact/hooks";
+import { useRoute } from "../router";
 
 type Action = { label: string; run: () => void };
 type ToastItem = { id: number; msg: string; kind: "info" | "error"; action?: Action; leaving?: boolean };
@@ -10,6 +11,8 @@ export function toast(msg: string, kind: "info" | "error" = "info", action?: Act
 
 export function Toasts() {
   const [items, setItems] = useState<ToastItem[]>([]);
+  const { panels } = useRoute();
+  const viewingBoard = panels.some((panel) => panel.kind === "board-preview");
   useEffect(() => {
     let id = 0;
     const dismiss = (tid: number) => {
@@ -27,7 +30,7 @@ export function Toasts() {
       {items.map((t) => (
         <div key={t.id} class={`toast ${t.kind} ${t.leaving ? "leaving" : ""} ${t.action ? "with-action" : ""}`}>
           <span>{t.msg}</span>
-          {t.action && (
+          {t.action && !viewingBoard && (
             <button
               onClick={() => {
                 t.action!.run();

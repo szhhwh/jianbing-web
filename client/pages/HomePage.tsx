@@ -6,6 +6,7 @@ import { getUsernameIssue, normalizeUsername, USERNAME_LENGTH } from "../../shar
 import { t, zhCN } from "../../shared/i18n";
 import { api, ApiError, errMsg } from "../api";
 import { writeHomeMode } from "../home-mode";
+import { BoardSizeField, readBoardSize } from "../ui/BoardSizeField";
 import { openPage, openPanel, routes, showHome, useRoute } from "../router";
 import { Icon } from "../ui/Icon";
 import { Sheet } from "../ui/Sheet";
@@ -276,7 +277,8 @@ function CreateRoomSheet(props: { onClose: () => void; onCreated: (id: string) =
     setBusy(true);
     setError("");
     try {
-      const r = await api<{ room: { id: string } }>("/api/rooms", { body: { name } });
+      const size = readBoardSize(e.currentTarget as HTMLFormElement);
+      const r = await api<{ room: { id: string } }>("/api/rooms", { body: { name, size } });
       props.onCreated(r.room.id);
     } catch (err) {
       setError(errMsg(err));
@@ -299,6 +301,7 @@ function CreateRoomSheet(props: { onClose: () => void; onCreated: (id: string) =
             required
           />
         </div>
+        <BoardSizeField first />
         {error && <div class="error">{error}</div>}
         <div class="sheet-actions">
           <button type="button" class="btn" onClick={props.onClose} disabled={busy}>

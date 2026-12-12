@@ -19,6 +19,7 @@ export function BoardDetails({ board }: { board: BoardInfo }) {
       <span class="name">{board.name}</span>
       <span class="sub">
         {t("common.lineCount", { count: board.lineCount })}
+        {" · "}{board.size ? t("boards.dimensions", board.size) : t("boards.unlimited")}
         {board.createdAt !== null && t("boards.createdAt", { date: dateLabel(board.createdAt) })}
       </span>
       {board.savedAt !== null && <span class="sub">{t("boards.savedAt", { date: dateLabel(board.savedAt, true) })}</span>}

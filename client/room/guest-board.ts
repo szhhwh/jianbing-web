@@ -1,4 +1,5 @@
 import type { BoardInfo, Line } from "../../shared/protocol";
+import { isBoardSize, MAX_BOARD_SIDE, type BoardSize } from "../../shared/rules";
 import { t } from "../../shared/i18n";
 
 export const GUEST_BOARD_ID = "local:guest";
@@ -85,10 +86,11 @@ export async function listGuestBoards(): Promise<BoardInfo[]> {
   }
 }
 
-export async function createGuestBoard(name: string): Promise<BoardInfo> {
+export async function createGuestBoard(name: string, size?: BoardSize): Promise<BoardInfo> {
+  if (size !== undefined && !isBoardSize(size)) throw new Error(t("boards.invalidSize", { max: MAX_BOARD_SIDE }));
   const createdAt = Date.now();
   const id = crypto.randomUUID?.() ?? `${createdAt.toString(36)}-${Math.random().toString(36).slice(2)}`;
-  const board: BoardInfo = { id, name, createdAt, lineCount: 0, savedAt: null };
+  const board: BoardInfo = { id, name, size, createdAt, lineCount: 0, savedAt: null };
   const db = await openBoard();
   try {
     await new Promise<void>((resolve, reject) => {

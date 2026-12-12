@@ -10,6 +10,7 @@ type Route =
   | { kind: "unknown" };
 
 type Panel =
+  | { kind: "board-preview"; id: string; activeBoardId: string }
   | { kind: "board-action"; id: string; action: "rename" | "delete" }
   | { kind: "account" | "account-username" | "account-password" | "account-recovery" | "new-room" | "new-local-board"
       | "local-manage" | "room-boards" | "room-manage" | "new-room-board" | "room-more" | "room-settings"
@@ -119,6 +120,9 @@ export function useRoute() {
     returningToPanel: current.returningToPanel,
     closePanel: () => {
       if (snapshot === current && panels.length) pop(1);
+    },
+    closePanels: () => {
+      if (snapshot === current && panels.length) pop(panels.length);
     },
     replacePanelWithPage: (href: string) => {
       if (snapshot !== current || afterPop || panels.length !== 1) return;

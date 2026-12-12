@@ -14,6 +14,7 @@ import {
   rotated,
   step,
   type Axis,
+  type BoardSize,
   type Grid,
   type Orientation,
   type PlacementResult,
@@ -22,7 +23,7 @@ import {
 } from "../../shared/rules";
 import {
   FIRST_ROOM_BOARD,
-  type Line, type Member, type Op, type Presence, type Role, type RoomBoards, type RoomSettings, type ServerMsg,
+  type BoardInfo, type Line, type Member, type Op, type Presence, type Role, type RoomBoards, type RoomSettings, type ServerMsg,
 } from "../../shared/protocol";
 import { evaluateLineOp } from "../../shared/line-ops";
 import { api, ApiError } from "../api";
@@ -108,6 +109,7 @@ export function clearBoardCache(roomId: string, boardId: string) {
 }
 
 export class RoomStore {
+  size?: BoardSize;
   lines = new Map<string, Line>();
   grid: Grid = new Map();
   seq: number | null = null;
@@ -157,8 +159,18 @@ export class RoomStore {
   onFirstSync: () => void = () => {};
   onBoards: (state: RoomBoards) => void = () => {};
 
-  constructor(public readonly roomId: string, public readonly boardId: string) {
-    this.restoreLocal();
+  constructor(public readonly roomId: string, public readonly boardId: string, readonly readOnly = false) {
+    if (!readOnly) this.restoreLocal();
+  }
+
+  preview(board: BoardInfo, lines: Line[]) {
+    const view = new RoomStore(this.roomId, board.id, true);
+    view.size = board.size;
+    view.me = this.me;
+    view.lines = new Map(lines.map((line) => [line.id, line]));
+    view.grid = buildGrid(lines);
+    view.synced = true;
+    return view;
   }
 
   get guest() {
@@ -193,7 +205,7 @@ export class RoomStore {
   }
 
   private persistLocal() {
-    if (this.boardDeleted) return;
+    if (this.boardDeleted || this.readOnly) return;
     try {
       const p = this.pending;
       localStorage.setItem(
@@ -229,7 +241,7 @@ export class RoomStore {
   }
 
   setDraft(text: string) {
-    if (this.boardDeleted) return;
+    if (this.boardDeleted || this.readOnly) return;
     try {
       localStorage.setItem(`${this.storageKey}:draft`, text);
     } catch {
@@ -240,6 +252,7 @@ export class RoomStore {
   // ---------------- 连接 ----------------
 
   connect() {
+    if (this.readOnly) return;
     if (this.guest) {
       void this.connectGuest();
       return;
@@ -389,6 +402,7 @@ export class RoomStore {
         return;
       }
       this.guestBoardName = board.name;
+      this.size = board.size;
       const userId = GUEST_BOARD_ID;
       this.me = { userId, role: "owner" };
       this.members = [{ userId, username: t("store.guestUsername"), role: "owner", joinedAt: 0 }];
@@ -434,6 +448,7 @@ export class RoomStore {
     };
 
     const result = evaluateLineOp(op, {
+      size: this.size,
       lines: this.lines,
       grid: this.grid,
       findDeletedLine: (id) => this.guestDeleted.get(id),
@@ -497,6 +512,7 @@ export class RoomStore {
   }
 
   private updateRoomBoards(state: RoomBoards) {
+    this.size = state.boards.find((board) => board.id === this.boardId)?.size;
     const ids = new Set(state.boards.map((board) => board.id));
     for (const id of this.knownBoardIds) {
       if (id !== this.boardId && !ids.has(id)) clearBoardCache(this.roomId, id);
@@ -672,6 +688,7 @@ export class RoomStore {
   // ---------------- 待定诗句 ----------------
 
   canEditLine(line: Line) {
+    if (this.readOnly) return false;
     if (this.guest) return this.connected;
     if (!this.me || !this.room) return false;
     if (this.room.locked && this.me.role !== "owner") return false;
@@ -679,6 +696,7 @@ export class RoomStore {
   }
 
   get canPlace() {
+    if (this.readOnly) return false;
     if (this.guest) return this.connected;
     return !!this.me && !!this.room && (!this.room.locked || this.me.role === "owner");
   }
@@ -686,10 +704,11 @@ export class RoomStore {
   /** 重新计算待定块的冲突预览 */
   recheck() {
     const p = this.pending;
-    this.pendingCheck = p ? checkPlacement(p, this.grid, p.sourceId) : null;
+    this.pendingCheck = p ? checkPlacement(p, this.grid, p.sourceId, this.size) : null;
   }
 
   createPending(p: Omit<Pending, "status">) {
+    if (!this.canPlace) return;
     this.pending = { ...p, status: "edit" };
     this.selected = null;
     this.recheck();
@@ -814,7 +833,7 @@ export class RoomStore {
       this.onToast(t("store.reconnectingWaitPlace"), "error");
       return;
     }
-    const check = checkPlacement(p, this.grid, p.sourceId);
+    const check = checkPlacement(p, this.grid, p.sourceId, this.size);
     if (!check.ok) {
       this.flash = { cells: check.conflicts, until: performance.now() + 1200 };
       this.shakeAt = performance.now();
@@ -854,6 +873,7 @@ export class RoomStore {
   }
 
   deleteLine(line: Line) {
+    if (!this.canEditLine(line)) return false;
     if (!this.connected) {
       this.onToast(t("store.reconnectingWait"), "error");
       return false;

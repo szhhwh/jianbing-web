@@ -1,5 +1,6 @@
 import { useEffect, useState } from "preact/hooks";
 import { sortBoards, type BoardInfo } from "../../shared/protocol";
+import type { BoardSize } from "../../shared/rules";
 import { t } from "../../shared/i18n";
 import {
   createGuestBoard, deleteGuestBoard, GUEST_BOARD_ID, GuestBoardMissing, listGuestBoards, renameGuestBoard,
@@ -39,9 +40,9 @@ export function LocalBoardsPanel() {
     };
   }, []);
 
-  async function create(name: string) {
+  async function create(name: string, size?: BoardSize) {
     try {
-      const board = await createGuestBoard(name);
+      const board = await createGuestBoard(name, size);
       setBoards((current) => current && sortBoards([...current, board]));
       replacePanelWithPage(routes.guestBoard(board.id));
     } catch {

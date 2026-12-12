@@ -5,11 +5,13 @@ import { t, zhCN } from "../../shared/i18n";
 import { axisOf, flipped, normalizeText, rotated, step, type Orientation } from "../../shared/rules";
 import { api, ApiError, errMsg } from "../api";
 import { Board, type CellInfo } from "../board/Board";
+import { newLinePosition } from "../board/layout";
 import type { BoardExportSnapshot } from "../board/export";
 import { GUEST_BOARD_ID } from "../room/guest-board";
 import { ORIENT_LABEL, OrientSeg } from "../room/OrientSeg";
 import { PoemSuggest, SuggestToggle, useSuggestPref } from "../room/PoemSuggest";
 import { RoomStore, reasonText } from "../room/store";
+import { useBoardPreview } from "../room/useBoardPreview";
 import { trackViewportOcclusion, type ViewportOcclusion } from "../room/viewport";
 import { clearRoomInvite, openPanel, replacePanel, showHome, useRoute } from "../router";
 import { Icon } from "../ui/Icon";
@@ -161,17 +163,17 @@ function RoomView(props: {
   const selRef = useRef<HTMLDivElement>(null);
   const inputRef = useRef<HTMLInputElement>(null);
   const measureBoardRef = useRef<() => void>();
-  const storeRef = useRef<RoomStore | null>(null);
-  if (!storeRef.current) storeRef.current = new RoomStore(props.roomId, props.boardId);
-  const store = storeRef.current;
-  if (props.online) store.onBoards = props.online.onBoards;
+  const [session] = useState(() => new RoomStore(props.roomId, props.boardId));
+  if (props.online) session.onBoards = props.online.onBoards;
+  const { preview, loading: loadingPreview } = useBoardPreview(session, props.online?.boardState);
+  const store = preview ?? session;
   const boardRef = useRef<Board | null>(null);
   const [, force] = useReducer((x: number) => x + 1, 0);
 
-  const { panel, panels, closePanel, href } = useRoute();
-  const composerOpen = panel?.kind === "composer";
+  const { panel, panels, closePanel, closePanels, href } = useRoute();
+  const composerOpen = !preview && panel?.kind === "composer";
   const [target, setTarget] = useState<Target | null>(null);
-  const [text, setText] = useState(() => store.getDraft());
+  const [text, setText] = useState(() => session.getDraft());
   const [orient, setOrient] = useState<Orientation>("h");
   const [inputErr, setInputErr] = useState("");
   const moreOpen = panel?.kind === "room-more";
@@ -187,10 +189,41 @@ function RoomView(props: {
 
   useEffect(() => {
     document.body.classList.add("room-mode");
+    session.onToast = (message, kind) => toast(message, kind);
+    const unsub = session.subscribe(() => force(0));
+    const unsubLine = session.onLine((event) => {
+      if (!event.settle || event.prev) return;
+      try {
+        if (localStorage.getItem(TIP_KEY)) return;
+        localStorage.setItem(TIP_KEY, "1");
+        setTimeout(() => toast(t("room.tapLineTip")), 700);
+      } catch {
+        // 无法保存提示状态时跳过。
+      }
+    });
+    session.connect();
+    const wake = () => document.visibilityState === "visible" && session.wake();
+    const pause = () => session.pause();
+    document.addEventListener("visibilitychange", wake);
+    window.addEventListener("online", wake);
+    window.addEventListener("offline", pause);
+    window.addEventListener("focus", wake);
+    return () => {
+      unsub();
+      unsubLine();
+      document.removeEventListener("visibilitychange", wake);
+      window.removeEventListener("online", wake);
+      window.removeEventListener("offline", pause);
+      window.removeEventListener("focus", wake);
+      session.dispose();
+      document.body.classList.remove("room-mode");
+    };
+  }, [session]);
+
+  useEffect(() => {
     const roomElement = roomRef.current!;
     const composer = composerRef.current!;
     const topBar = topRef.current!;
-    store.onToast = (m, k) => toast(m, k);
     const board = new Board(boardViewportRef.current!, store, {
       onTap: (info) => handleTap(info),
       onFrame: () => positionBars(),
@@ -203,7 +236,8 @@ function RoomView(props: {
     };
     const measure = () => {
       const bounds = roomElement.getBoundingClientRect();
-      const composerTop = composer.firstElementChild?.getBoundingClientRect().top ?? composer.getBoundingClientRect().bottom;
+      const controls = composer.firstElementChild as HTMLElement | null;
+      const composerTop = controls ? composer.getBoundingClientRect().top + controls.offsetTop : composer.getBoundingClientRect().bottom;
       board.insets.top = Math.max(occlusion.top, topBar.getBoundingClientRect().bottom - bounds.top);
       board.insets.bottom = Math.max(occlusion.bottom, bounds.bottom - composerTop);
       if (!composerOpenRef.current && !store.dragging && store.pending) keepPendingVisible();
@@ -219,43 +253,21 @@ function RoomView(props: {
     layout.observe(composer);
     store.onFirstSync = () => {
       measure();
-      if (!board.hasSavedCam) board.fitAll();
+      if (!board.hasSavedCam) board.fitAll(!!store.size);
       if (store.pending) keepPendingVisible();
     };
-    const unsub = store.subscribe(() => force(0));
-    const unsubLine = store.onLine((e) => {
-      // 第一次落子后提示“轻点诗句可编辑”
-      if (!e.settle || e.prev) return;
-      try {
-        if (localStorage.getItem(TIP_KEY)) return;
-        localStorage.setItem(TIP_KEY, "1");
-        setTimeout(() => toast(t("room.tapLineTip")), 700);
-      } catch {
-        // 无法保存提示状态时跳过。
-      }
-    });
-    store.connect();
-    const wake = () => document.visibilityState === "visible" && store.wake();
-    const pause = () => store.pause();
-    document.addEventListener("visibilitychange", wake);
-    window.addEventListener("online", wake);
-    window.addEventListener("offline", pause);
-    window.addEventListener("focus", wake);
+    if (store.synced) store.onFirstSync();
+    const unsubscribe = preview?.subscribe(() => force(0));
     return () => {
       stopTrackingViewport?.();
       layout.disconnect();
       measureBoardRef.current = undefined;
-      unsub();
-      unsubLine();
-      document.removeEventListener("visibilitychange", wake);
-      window.removeEventListener("online", wake);
-      window.removeEventListener("offline", pause);
-      window.removeEventListener("focus", wake);
+      unsubscribe?.();
+      store.onFirstSync = () => {};
       board.destroy();
-      store.dispose();
-      document.body.classList.remove("room-mode");
+      boardRef.current = null;
     };
-  }, []);
+  }, [store]);
 
   /** 浮动操作条跟随诗句位置 */
   function positionBars() {
@@ -344,6 +356,10 @@ function RoomView(props: {
   }
 
   function generate() {
+    if (!store.canPlace) {
+      setInputErr(t("room.roomLocked"));
+      return;
+    }
     const norm = normalizeText(text);
     if (!norm.ok) {
       setInputErr(norm.error);
@@ -393,10 +409,8 @@ function RoomView(props: {
         align: { x: target.x, y: target.y, ch: target.ch, indices, i: 0 },
       });
     } else {
-      const c = board.centerCell();
-      const grab = Math.floor((n - 1) / 2);
-      const [dx, dy] = step(orient);
-      store.createPending({ text: norm.text, o: orient, x: c.x - dx * grab, y: c.y - dy * grab, grab });
+      const position = newLinePosition(board.centerCell(), n, orient, store.size);
+      store.createPending({ text: norm.text, o: orient, ...position });
     }
     setText("");
     store.setDraft("");
@@ -430,13 +444,14 @@ function RoomView(props: {
 
   const p = store.pending;
   const check = store.pendingCheck;
-  const room = store.room;
+  const room = session.room;
   const boardName = props.online?.boardState.boards.find((board) => board.id === store.boardId)?.name;
   const exportTitle = store.guest ? store.guestBoardName : boardName;
-  const canExport = store.synced && !!exportTitle && store.lines.size > 0;
-  const onlineCount = store.online.size;
-  const status = store.status;
-  if (panel?.kind === "board-export" && !exportSnapshot.current && canExport && exportTitle) {
+  const canExport = !loadingPreview && store.synced && !!exportTitle && store.lines.size > 0;
+  const onlineCount = session.online.size;
+  const status = session.status;
+  if (panel?.kind !== "board-export") exportSnapshot.current = null;
+  else if (!exportSnapshot.current && canExport && exportTitle) {
     exportSnapshot.current = { title: exportTitle, lines: [...store.lines.values()], date: Date.now() };
   }
   const visibleExport = status !== "ended" && panel?.kind === "board-export" ? exportSnapshot.current : null;
@@ -445,7 +460,7 @@ function RoomView(props: {
   const selLine = store.selected ? store.lines.get(store.selected.lineId) : undefined;
   const selCh = store.selected ? store.grid.get(`${store.selected.x},${store.selected.y}`)?.ch : undefined;
   const settings = status !== "ended" && room && (panel?.kind === "room-settings" || panel?.kind === "room-delete");
-  const boardsOpen = !!props.online && panels.some((item) => item.kind === "room-boards") && status === "open";
+  const boardsOpen = !!props.online && !preview && panels.some((item) => item.kind === "room-boards") && status === "open";
   const backToList = () => showHome(store.guest ? "local" : "online", href);
 
   const roomView = (
@@ -453,17 +468,21 @@ function RoomView(props: {
       <div ref={boardViewportRef} class="board-surface" />
 
       <div class="topbar" ref={topRef}>
-        <button class="icon-btn" aria-label={t("common.back")} onClick={backToList}>
+        <button class="icon-btn" aria-label={t("common.back")} onClick={preview ? closePanel : backToList}>
           <Icon name="back" />
         </button>
         {store.guest ? (
           <div class="room-title">
             <div class="t">{store.guestBoardName}</div>
-            <div class="s">{t("room.guestSubtitle", { count: store.lines.size })}</div>
+            <div class="s">
+              {store.size ? `${t("boards.dimensions", store.size)} · ${t("common.lineCount", { count: store.lines.size })}`
+                : t("room.guestSubtitle", { count: store.lines.size })}
+            </div>
           </div>
         ) : (
           <button class="room-title" onClick={() => {
-            if (composerOpen) replacePanel({ kind: "room-boards" });
+            if (preview) closePanel();
+            else if (composerOpen) replacePanel({ kind: "room-boards" });
             else openPanel({ kind: "room-boards" });
           }} aria-haspopup="dialog">
             <div class="t">{room?.name ?? "　"}</div>
@@ -472,10 +491,12 @@ function RoomView(props: {
               <Icon name="chevronDown" size="xs" class="board-name-caret" />
               {status === "open" ? (
                 <>
-                  <span key={`on-${onlineCount}`} class="bump">
-                    {onlineCount}
-                  </span>
-                  {t("room.onlineMembersSuffix")}
+                  {!preview && <>
+                    <span key={`on-${onlineCount}`} class="bump">
+                      {onlineCount}
+                    </span>
+                    {t("room.onlineMembersSuffix")}
+                  </>}
                   <span key={`n-${store.lines.size}`} class="bump">
                     {store.lines.size}
                   </span>
@@ -484,7 +505,7 @@ function RoomView(props: {
               ) : (
                 t("room.connectingStatus")
               )}
-              {room?.locked ? t("room.lockedBadge") : ""}
+              {room?.locked && !preview ? t("room.lockedBadge") : ""}
             </div>
           </button>
         )}
@@ -515,10 +536,10 @@ function RoomView(props: {
         </button>
       </div>
 
-      {store.synced && store.lines.size === 0 && !p && (
+      {store.synced && store.lines.size === 0 && !p && !store.size && (
         <div class="empty-hint">
           <div class="big">{t("room.emptyTitle")}</div>
-          {t("room.emptyHint")}
+          {store.canPlace && t("room.emptyHint")}
         </div>
       )}
 
@@ -571,7 +592,7 @@ function RoomView(props: {
             <div class="sel-head">
               <b>{selLine.text}</b>
               <span>
-                {store.memberName(selLine.authorId)} · {ORIENT_LABEL[selLine.o]}
+                {session.memberName(selLine.authorId)} · {ORIENT_LABEL[selLine.o]}
               </span>
             </div>
             <div class="sel-actions">
@@ -624,7 +645,7 @@ function RoomView(props: {
                 </button>
               )}
             </div>
-            {!store.canEditLine(selLine) && (
+            {!preview && !store.canEditLine(selLine) && (
               <div class="sel-note">
                 {room?.locked && store.me?.role !== "owner" ? t("room.lockedNote") : t("room.onlyOwnerOrAuthorNote")}
               </div>
@@ -634,7 +655,14 @@ function RoomView(props: {
       )}
 
       <div class="composer" ref={composerRef}>
-        {composerOpen ? (
+        {preview ? (
+          <div class="composer-pill preview-bar">
+            <Icon name="lock" size="sm" />
+            {t("boards.readOnly")}
+            {store.size && <span class="hint">{t("boards.dimensions", store.size)}</span>}
+            <button class="btn small" onClick={closePanels}>{t("boards.returnToActive")}</button>
+          </div>
+        ) : composerOpen ? (
           <div class="composer-panel" key="panel">
             {target && (
               <div class="composer-target">
@@ -733,9 +761,9 @@ function RoomView(props: {
       {status === "ended" && (
         <div class="ended">
           <div>
-            {store.endReason === "deleted"
+            {session.endReason === "deleted"
               ? t("room.endedDeleted")
-              : store.endReason === "kicked"
+              : session.endReason === "kicked"
                 ? t("room.endedKicked")
                 : t("room.endedNotMember")}
           </div>
@@ -751,21 +779,21 @@ function RoomView(props: {
   return (
     <>
       {roomView}
-      {settings && <RoomSettingsSheet store={store} />}
+      {settings && <RoomSettingsSheet store={session} />}
       {props.online && boardsOpen && (
         <RoomBoardsSheet
           roomId={store.roomId}
           state={props.online.boardState}
-          owner={store.me?.role === "owner"}
-          activeLineCount={store.lines.size}
-          activeEditedAt={store.lastBoardEditAt}
+          owner={session.me?.role === "owner"}
+          activeLineCount={session.lines.size}
+          activeEditedAt={session.lastBoardEditAt}
+          loadingPreview={loadingPreview}
         />
       )}
       {moreOpen && status === "open" && (
         <Sheet title={t("room.more")} onClose={closePanel}>
           <button class="btn block" disabled={!canExport} onClick={() => {
             if (!canExport || !exportTitle) return;
-            exportSnapshot.current = { title: exportTitle, lines: [...store.lines.values()], date: Date.now() };
             replacePanel({ kind: "board-export" });
           }}>
             <Icon name="image" size="sm" />
@@ -790,8 +818,8 @@ function RoomView(props: {
           <div>
             {storageFailed ? (
               <p role="alert">{store.storageError}</p>
-            ) : store.connectionError ? (
-              <p role="alert">{store.connectionError}</p>
+            ) : session.connectionError ? (
+              <p role="alert">{session.connectionError}</p>
             ) : (
               <p role="status">
                 <span class="spinner" /> {store.guest ? t("room.readingLocalBoard") : store.synced ? t("room.reconnectingRoom") : t("room.connectingRoom")}
@@ -802,8 +830,8 @@ function RoomView(props: {
                 {t("room.reloadBoard")}
               </button>
             )}{" "}
-            {store.connectionError && (
-              <button class="btn primary" onClick={() => store.connect()}>
+            {session.connectionError && (
+              <button class="btn primary" onClick={() => session.connect()}>
                 {t("start.retryOnline")}
               </button>
             )}{" "}

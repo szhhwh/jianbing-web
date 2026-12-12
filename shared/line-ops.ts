@@ -1,11 +1,12 @@
 import { t } from "./i18n";
 import { LIMITS, REJECT_TEXT, type Line, type Op, type RejectReason } from "./protocol";
-import { checkPlacement, normalizeText, REASON_TEXT, type Conflict, type Grid, type LineReason } from "./rules";
+import { checkPlacement, normalizeText, REASON_TEXT, type BoardSize, type Conflict, type Grid, type LineReason } from "./rules";
 
 type Failure = { ok: false; reason: RejectReason; message: string; conflicts?: Conflict[] };
 type Result = { ok: true; line: Line } | Failure;
 
 type BoardState = {
+  size?: BoardSize;
   lines: ReadonlyMap<string, Line>;
   grid: Grid;
   findDeletedLine: (id: string) => Line | undefined;
@@ -29,7 +30,7 @@ export function evaluateLineOp(op: Op, board: BoardState): Result {
     if (!norm.ok) return rejectLineOp("INVALID_TEXT", norm.error);
     if (lines.size >= LIMITS.maxLinesPerBoard) return rejectLineOp("ROOM_FULL");
     const geom = { text: norm.text, o: op.o, x: op.x, y: op.y };
-    const check = checkPlacement(geom, grid);
+    const check = checkPlacement(geom, grid, undefined, board.size);
     if (!check.ok) return rejectLineOp(check.reason!, undefined, check.conflicts);
     return {
       ok: true,
@@ -61,6 +62,6 @@ export function evaluateLineOp(op: Op, board: BoardState): Result {
   } else if (lines.size >= LIMITS.maxLinesPerBoard) {
     return rejectLineOp("ROOM_FULL");
   }
-  const check = checkPlacement(line, grid, restoring ? undefined : line.id);
+  const check = checkPlacement(line, grid, restoring ? undefined : line.id, board.size);
   return check.ok ? { ok: true, line } : rejectLineOp(check.reason!, undefined, check.conflicts);
 }

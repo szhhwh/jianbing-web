@@ -6,6 +6,7 @@ import {
   addToGrid,
   buildGrid,
   removeFromGrid,
+  type BoardSize,
   type Grid,
   type Orientation,
 } from "../shared/rules";
@@ -49,7 +50,13 @@ type LineRow = {
   deleted: number;
 };
 
-const SCHEMA_VERSION = 3;
+type BoardDimensions = { width: number | null; height: number | null };
+
+function boardSize({ width, height }: BoardDimensions): BoardSize | undefined {
+  return width === null || height === null ? undefined : { width, height };
+}
+
+const SCHEMA_VERSION = 4;
 const SYNC_DELAY_MS = 30_000;
 const INDEX_RETRY_MS = 5 * 60_000;
 const DAY = 86_400_000;
@@ -83,6 +90,7 @@ export class RoomDO extends DurableObject<Env> {
   private members = new Map<string, Member>();
   private seq = 0;
   private activeBoardId: string = FIRST_ROOM_BOARD.id;
+  private activeSize?: BoardSize;
   private boardLinesLoaded = false;
   private deletedAt: number | null = null;
   private purgeAt: number | null = null;
@@ -136,6 +144,10 @@ export class RoomDO extends DurableObject<Env> {
         const room = this.getMeta<RoomSettings>("room");
         if (room) this.sql.exec(`UPDATE boards SET created_at = ? WHERE id = ?`, room.createdAt, FIRST_ROOM_BOARD.id);
       }
+      if (cur < 4) {
+        this.sql.exec(`ALTER TABLE boards ADD COLUMN width INTEGER;
+          ALTER TABLE boards ADD COLUMN height INTEGER;`);
+      }
       this.setMeta("schema_version", SCHEMA_VERSION);
     });
   }
@@ -175,15 +187,23 @@ export class RoomDO extends DurableObject<Env> {
 
   private selectBoard(boardId: string) {
     this.activeBoardId = boardId;
+    this.activeSize = undefined;
     this.boardLinesLoaded = false;
     this.lines.clear();
     this.grid.clear();
   }
 
+  private readLines(boardId: string) {
+    return this.sql.exec<LineRow>(`SELECT * FROM lines WHERE board_id = ? AND deleted = 0`, boardId);
+  }
+
   private loadBoardLines() {
     // 房间列表唤醒对象时只读元数据，联机落子或发送棋盘快照时再加载诗句。
     if (this.boardLinesLoaded) return;
-    for (const r of this.sql.exec<LineRow>(`SELECT * FROM lines WHERE board_id = ? AND deleted = 0`, this.activeBoardId)) {
+    this.activeSize = boardSize(this.sql.exec<BoardDimensions>(
+      `SELECT width, height FROM boards WHERE id = ?`, this.activeBoardId,
+    ).one());
+    for (const r of this.readLines(this.activeBoardId)) {
       this.lines.set(r.id, rowToLine(r));
     }
     this.grid = buildGrid(this.lines.values());
@@ -223,12 +243,13 @@ export class RoomDO extends DurableObject<Env> {
 
   // ---------------- 管理 RPC（由 Worker 调用） ----------------
 
-  async init(room: RoomSettings, owner: { userId: string; username: string }): Promise<RoomResult> {
+  async init(room: RoomSettings, owner: { userId: string; username: string }, size?: BoardSize): Promise<RoomResult> {
     if (this.room) return { ok: true };
     const now = Date.now();
     this.ctx.storage.transactionSync(() => {
       this.setMeta("room", room);
-      this.sql.exec(`UPDATE boards SET created_at = ? WHERE id = ?`, room.createdAt, FIRST_ROOM_BOARD.id);
+      this.sql.exec(`UPDATE boards SET created_at = ?, width = ?, height = ? WHERE id = ?`,
+        room.createdAt, size?.width ?? null, size?.height ?? null, FIRST_ROOM_BOARD.id);
       this.saveMember({ userId: owner.userId, username: owner.username, role: "owner", joinedAt: now });
     });
     this.load();
@@ -268,13 +289,23 @@ export class RoomDO extends DurableObject<Env> {
   }
 
   private boardState(): RoomBoards {
-    const boards = this.sql.exec<BoardInfo>(`
-      SELECT b.id, b.name, b.created_at AS createdAt,
+    const boards = this.sql.exec<Omit<BoardInfo, "size"> & BoardDimensions>(`
+      SELECT b.id, b.name, b.width, b.height, b.created_at AS createdAt,
         (SELECT count(*) FROM lines WHERE board_id = b.id AND deleted = 0) AS lineCount,
         (SELECT ts FROM ops WHERE board_id = b.id ORDER BY seq DESC LIMIT 1) AS savedAt
       FROM boards b ORDER BY b.rowid
-    `).toArray();
+    `).toArray().map(({ width, height, ...board }) => ({ ...board, size: boardSize({ width, height }) }));
     return { boards, activeBoardId: this.activeBoardId };
+  }
+
+  async viewBoard(userId: string, boardId: string): Promise<RoomResult<{ lines: Line[] }>> {
+    const dead = this.ensureAlive();
+    if (dead) return dead;
+    if (!this.members.has(userId)) return { ok: false, error: t("worker.notRoomMember"), status: 403 };
+    if (!this.sql.exec(`SELECT id FROM boards WHERE id = ?`, boardId).toArray().length) {
+      return { ok: false, error: t("worker.boardNotFound"), status: 404 };
+    }
+    return { ok: true, lines: Array.from(this.readLines(boardId), rowToLine) };
   }
 
   async info(userId: string): Promise<RoomResult<{ room: RoomSettings; role: Role; members: Member[]; boardState: RoomBoards }>> {
@@ -347,21 +378,22 @@ export class RoomDO extends DurableObject<Env> {
     return null;
   }
 
-  async createBoard(userId: string, name: string): Promise<RoomResult> {
+  async createBoard(userId: string, name: string, size?: BoardSize): Promise<RoomResult> {
     const err = this.requireOwner(userId);
     if (err) return err;
     if (this.sql.exec<{ count: number }>(`SELECT count(*) AS count FROM boards`).one().count >= LIMITS.maxBoardsPerRoom) {
       return { ok: false, error: t("worker.roomBoardsLimit"), status: 409 };
     }
-    this.insertBoard(name);
+    this.insertBoard(name, size);
     this.broadcast({ t: "boards", boardState: this.boardState() });
     await this.markDirty();
     return { ok: true };
   }
 
-  private insertBoard(name: string): string {
+  private insertBoard(name: string, size?: BoardSize): string {
     const id = randomId(12);
-    this.sql.exec(`INSERT INTO boards (id, name, created_at) VALUES (?, ?, ?)`, id, name, Date.now());
+    this.sql.exec(`INSERT INTO boards (id, name, created_at, width, height) VALUES (?, ?, ?, ?, ?)`,
+      id, name, Date.now(), size?.width ?? null, size?.height ?? null);
     return id;
   }
 
@@ -855,6 +887,7 @@ export class RoomDO extends DurableObject<Env> {
     const result = this.room!.locked && member.role !== "owner" ? rejectLineOp("LOCKED")
       : !this.takeToken(member.userId) ? rejectLineOp("RATE_LIMIT")
       : evaluateLineOp(op, {
+        size: this.activeSize,
         lines: this.lines,
         grid: this.grid,
         findDeletedLine: (id) => this.findDeletedLine(id),

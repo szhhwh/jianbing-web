@@ -15,6 +15,7 @@ export function RoomBoardsSheet(props: {
   owner: boolean;
   activeLineCount: number;
   activeEditedAt: number | null;
+  loadingPreview: boolean;
 }) {
   const { panel, panels, closePanel, returningToPanel } = useRoute();
   const creating = props.owner && panel?.kind === "new-room-board";
@@ -78,9 +79,11 @@ export function RoomBoardsSheet(props: {
       onClose={closePanel}
       closeDisabled={switching}
     >
-      {creating ? (
+      {props.loadingPreview ? (
+        <p role="status"><span class="spinner" /> {t("boards.loadingPreview")}</p>
+      ) : creating ? (
         <BoardNameForm
-          onSave={async (name) => { await api(path, { body: { name } }); }}
+          onSave={async (name, size) => { await api(path, { body: { name, size } }); }}
           onClose={closePanel}
         />
       ) : (
@@ -89,6 +92,18 @@ export function RoomBoardsSheet(props: {
           <div class="room-list">
             {boards.map((board) => {
               const active = board.id === props.state.activeBoardId;
+              if (!props.owner && !active) return (
+                <button
+                  class="room-card"
+                  key={board.id}
+                  aria-label={t("boards.viewBoardAria", { name: board.name })}
+                  onClick={() => openPanel({ kind: "board-preview", id: board.id, activeBoardId: props.state.activeBoardId })}
+                >
+                  <BoardDetails board={board} />
+                  <span class="board-card-action">{t("boards.viewBoard")}</span>
+                  <Icon name="chevronRight" size="sm" class="room-card-chevron" />
+                </button>
+              );
               return (
                 <div class="room-card board-list-card" key={board.id}>
                   <div class="board-card-heading">

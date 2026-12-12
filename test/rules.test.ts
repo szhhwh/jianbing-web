@@ -6,6 +6,7 @@ import {
   normalizeText,
   removeFromGrid,
   lineBounds,
+  MAX_COORDINATE,
   reorient,
   rotateAround,
   type LineGeom,
@@ -137,8 +138,9 @@ describe("checkPlacement", () => {
     expect(r.shares).toEqual([{ x: 3, y: 0 }]);
   });
 
-  it("越界", () => {
-    expect(checkPlacement(L("x", "黄河", "h", 2000, 9), grid()).reason).toBe("BOUNDS");
+  it("无限盘可以跨过旧边界，仍检查坐标范围内的每个字", () => {
+    expect(checkPlacement(L("x", "黄河", "h", 2000, -3000), grid()).ok).toBe(true);
+    expect(checkPlacement(L("x", "黄河", "h", MAX_COORDINATE, 9), grid()).reason).toBe("BOUNDS");
   });
 
   it("移动时忽略自身旧位置", () => {
@@ -163,6 +165,21 @@ describe("checkPlacement", () => {
     removeFromGrid(g, base);
     expect(g.get("3,0")).toEqual({ ch: "山", ids: ["v"] });
     expect(g.get("0,0")).toBeUndefined();
+  });
+});
+
+describe("固定诗盘", () => {
+  it.each([
+    ["h", 2, 2, 3, 2, 4, 2],
+    ["hr", 1, 2, 0, 2, -1, 2],
+    ["v", 3, 1, 3, 2, 3, 3],
+    ["vr", 3, 1, 3, 0, 3, -1],
+  ] as const)("方向 %s 按码点判断末字贴边和越界", (direction, x, y, startX, startY, badX, badY) => {
+    const size = { width: 4, height: 3 };
+    const check = (column: number, row: number) =>
+      checkPlacement(L("a", "𠮷月", direction, column, row), new Map(), undefined, size);
+    expect(check(x, y).ok).toBe(true);
+    expect(check(startX, startY).conflicts).toEqual([{ x: badX, y: badY, reason: "BOUNDS" }]);
   });
 });
 

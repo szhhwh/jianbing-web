@@ -1,11 +1,13 @@
 import { useState } from "preact/hooks";
 import { LIMITS } from "../../shared/protocol";
+import type { BoardSize } from "../../shared/rules";
 import { t } from "../../shared/i18n";
 import { errMsg } from "../api";
+import { BoardSizeField, readBoardSize } from "./BoardSizeField";
 
 export function BoardNameForm(props: {
   initialName?: string;
-  onSave: (name: string) => Promise<void>;
+  onSave: (name: string, size?: BoardSize) => Promise<void>;
   onClose: () => void;
 }) {
   const [name, setName] = useState(props.initialName ?? "");
@@ -25,7 +27,7 @@ export function BoardNameForm(props: {
     setError("");
     setBusy(true);
     try {
-      await props.onSave(trimmed);
+      await props.onSave(trimmed, readBoardSize(event.currentTarget as HTMLFormElement));
       props.onClose();
     } catch (error) {
       setError(errMsg(error));
@@ -48,6 +50,7 @@ export function BoardNameForm(props: {
           required
         />
       </div>
+      {props.initialName === undefined && <BoardSizeField />}
       {error && <div class="error" role="alert">{error}</div>}
       <div class="sheet-actions">
         <button type="button" class="btn" onClick={props.onClose} disabled={busy}>{t("common.cancel")}</button>

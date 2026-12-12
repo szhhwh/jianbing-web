@@ -1,6 +1,6 @@
 import { reducedMotion } from "../ui/motion";
 
-export const CELL = 44;
+export { CELL } from "./layout";
 /** Below this cell size in CSS pixels, glyphs become overview squares. */
 export const GLYPH_SIZE = 14;
 /** Font size as a fraction of the cell, and the baseline offset below the cell center. */
@@ -26,6 +26,10 @@ export const DUR = {
 export const COLORS = {
   paper: "#f4eee2",
   grid: "rgba(120, 96, 70, 0.09)",
+  outside: "#e5dbca",
+  fixedGrid: "rgba(120, 96, 70, 0.17)",
+  border: "#ad9272",
+  corner: "#aa5039",
   origin: "rgba(181, 65, 44, 0.35)",
   ink: "#2b2622",
   overviewInk: "rgba(43, 38, 34, 0.55)",

@@ -432,6 +432,28 @@ a {
   font-weight: 600;
   box-shadow: 0 1px 4px rgba(0, 0, 0, 0.08);
 }
+.board-size {
+  margin: 0 0 14px;
+  padding: 0;
+  border: 0;
+  min-width: 0;
+}
+.board-size legend {
+  padding: 0;
+  color: var(--ink-2);
+  font-size: 14px;
+}
+.board-size .tabs {
+  margin: 6px 0 10px;
+}
+.board-dimensions {
+  display: grid;
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+  gap: 12px;
+}
+.board-dimensions .field {
+  margin-bottom: 8px;
+}
 
 .room-list {
   display: flex;
@@ -942,6 +964,16 @@ a {
 .composer-pill .icon {
   width: calc(var(--icon-md) + 2px);
   height: calc(var(--icon-md) + 2px);
+  color: var(--accent);
+}
+.preview-bar {
+  padding: 6px 8px 6px 18px;
+  font: inherit;
+  font-size: 15px;
+}
+.preview-bar .btn {
+  margin-left: auto;
+  border-radius: 20px;
   color: var(--accent);
 }
 .composer-panel {

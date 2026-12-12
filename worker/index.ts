@@ -1,6 +1,7 @@
 import { Hono, type Context } from "hono";
 import { getCookie, setCookie, deleteCookie } from "hono/cookie";
 import { LIMITS, type Me, type RoomSettings, type RoomSummary } from "../shared/protocol";
+import { isBoardSize, MAX_BOARD_SIDE } from "../shared/rules";
 import { getUsernameIssue, normalizeUsername } from "../shared/username";
 import { t } from "../shared/i18n";
 import {
@@ -427,6 +428,8 @@ app.post("/api/rooms", requireUser, async (c) => {
   const body = await readJson(c);
   const name = validName(str(body.name), LIMITS.roomNameMax);
   if (!name) return c.json({ error: t("worker.roomNameLength", { max: LIMITS.roomNameMax }) }, 400);
+  const size = body.size;
+  if (size !== undefined && !isBoardSize(size)) return c.json({ error: t("boards.invalidSize", { max: MAX_BOARD_SIDE }) }, 400);
   const candidates = await c.env.DB.prepare(`SELECT id FROM rooms WHERE owner_id = ?`)
     .bind(me.id)
     .all<{ id: string }>();
@@ -457,7 +460,7 @@ app.post("/api/rooms", requireUser, async (c) => {
     ).bind(room.id, me.id, now, now),
   ]);
   try {
-    await roomStub(c.env, room.id).init(room, { userId: me.id, username: me.username });
+    await roomStub(c.env, room.id).init(room, { userId: me.id, username: me.username }, size);
   } catch (error) {
     try {
       await c.env.DB.prepare(`DELETE FROM rooms WHERE id = ?`).bind(room.id).run();
@@ -509,15 +512,26 @@ app.post("/api/rooms/:id/boards", requireUser, async (c) => {
   const body = await readJson(c);
   const name = validName(str(body.name), LIMITS.boardNameMax);
   if (!name) return c.json({ error: t("worker.boardNameLength", { max: LIMITS.boardNameMax }) }, 400);
-  const r = await roomStub(c.env, id).createBoard(c.get("user").id, name);
+  const size = body.size;
+  if (size !== undefined && !isBoardSize(size)) return c.json({ error: t("boards.invalidSize", { max: MAX_BOARD_SIDE }) }, 400);
+  const r = await roomStub(c.env, id).createBoard(c.get("user").id, name, size);
   if (!r.ok) return c.json({ error: r.error }, r.status as 403);
   return c.json({ ok: true }, 201);
+});
+
+app.get("/api/rooms/:id/boards/:boardId", requireUser, async (c) => {
+  const id = c.req.param("id") ?? "";
+  if (!ROOM_ID_RE.test(id)) return c.json({ error: t("worker.roomNotFound") }, 404);
+  const result = await roomStub(c.env, id).viewBoard(c.get("user").id, c.req.param("boardId") ?? "");
+  if (!result.ok) return c.json({ error: result.error }, result.status as 403);
+  return c.json({ lines: result.lines });
 });
 
 app.patch("/api/rooms/:id/boards/:boardId", requireUser, async (c) => {
   const id = c.req.param("id") ?? "";
   if (!ROOM_ID_RE.test(id)) return c.json({ error: t("worker.roomNotFound") }, 404);
   const body = await readJson(c);
+  if ("size" in body) return c.json({ error: t("boards.sizeImmutable") }, 400);
   const name = validName(str(body.name), LIMITS.boardNameMax);
   if (!name) return c.json({ error: t("worker.boardNameLength", { max: LIMITS.boardNameMax }) }, 400);
   const r = await roomStub(c.env, id).renameBoard(c.get("user").id, c.req.param("boardId") ?? "", name);
