@@ -148,9 +148,17 @@ a {
   background: var(--danger);
   color: #fff;
 }
-.btn.ghost {
+.btn.ghost,
+.btn.quiet {
   background: transparent;
   border-color: transparent;
+}
+/* 未改动时的“保存”：只留文字，不占视觉重量；有改动时切换为 primary */
+.btn.quiet {
+  color: var(--muted);
+}
+.btn.quiet:disabled {
+  opacity: 1;
 }
 .btn.block {
   width: 100%;
@@ -381,57 +389,66 @@ a {
   to { transform: rotate(1turn); }
 }
 
-.play-modes {
+/* 分段选项卡：首页模式切换、房间列表、盘面尺寸共用（client/ui/Tabs.tsx） */
+.tabs {
+  position: relative;
   display: flex;
   gap: 4px;
-  margin-bottom: 16px;
   padding: 4px;
   background: var(--paper-2);
   border-radius: 12px;
+  margin: 18px 0 14px;
 }
-.play-modes button {
+.tabs button {
+  position: relative;
+  z-index: 1;
   flex: 1;
+  min-width: 0;
   min-height: 42px;
-  display: grid;
-  place-items: center;
+  padding: 0 8px;
   border: 0;
-  border-radius: 9px;
+  border-radius: 8px;
   background: transparent;
   color: var(--ink-2);
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  transition: color 0.2s ease;
 }
-.play-modes button[aria-current="page"] {
-  background: var(--card);
+/* 鼠标或触摸点击后不留焦点环，键盘导航时用主题色描边 */
+.tabs button:focus {
+  outline: none;
+}
+.tabs button:focus-visible {
+  outline: 2px solid var(--accent);
+  outline-offset: -2px;
+}
+.tabs button[aria-selected="true"],
+.tabs button[aria-current="page"] {
   color: var(--ink);
-  font-weight: 650;
-  box-shadow: var(--shadow);
+  font-weight: 600;
+}
+/* 选中态滑块：位置和宽度由 Tabs 按当前选中按钮测量后写入 */
+.tabs-thumb {
+  position: absolute;
+  top: 4px;
+  bottom: 4px;
+  left: 0;
+  width: 0;
+  border-radius: 8px;
+  background: var(--card);
+  box-shadow: 0 1px 4px rgba(0, 0, 0, 0.08);
+  transition:
+    transform 0.28s cubic-bezier(0.3, 1.4, 0.5, 1),
+    width 0.28s cubic-bezier(0.3, 1.4, 0.5, 1);
+}
+.play-modes {
+  margin: 0 0 16px;
 }
 .room-add-board {
   margin-top: 14px;
 }
 
-.tabs {
-  display: flex;
-  gap: 4px;
-  background: var(--paper-2);
-  padding: 4px;
-  border-radius: 12px;
-  margin: 18px 0 14px;
-}
-.tabs button {
-  flex: 1;
-  border: 0;
-  background: transparent;
-  min-height: 38px;
-  border-radius: 9px;
-  font-size: 15px;
-  color: var(--ink-2);
-}
-.tabs button.active {
-  background: var(--card);
-  color: var(--ink);
-  font-weight: 600;
-  box-shadow: 0 1px 4px rgba(0, 0, 0, 0.08);
-}
 .board-size {
   margin: 0 0 14px;
   padding: 0;
@@ -568,11 +585,6 @@ a {
 .backdrop.entering {
   animation: fade 0.15s ease;
 }
-@media (min-width: 600px) {
-  .backdrop {
-    align-items: center;
-  }
-}
 .sheet {
   width: 100%;
   max-width: 520px;
@@ -586,12 +598,15 @@ a {
   animation: rise 0.32s cubic-bezier(0.2, 1, 0.3, 1);
 }
 @media (min-width: 600px) {
+  .backdrop {
+    align-items: center;
+  }
   .sheet {
     border-radius: 20px;
   }
 }
+/* 弹层标题只在 .sheet-title 里出现，下边距由它决定 */
 .sheet h2 {
-  margin: 0 0 14px;
   font-size: 19px;
 }
 .sheet-grip {
@@ -702,7 +717,6 @@ a {
   margin: 0;
 }
 .board-export-settings .input {
-  width: 100%;
   min-width: 0;
 }
 .board-export-checks {
@@ -1056,10 +1070,9 @@ a {
   font-size: 17px;
   color: var(--ink-2);
 }
+/* 选中态的背景由 .seg-thumb 承担 */
 .seg button.on {
-  background: var(--card);
   color: var(--ink);
-  box-shadow: 0 1px 3px rgba(0, 0, 0, 0.1);
 }
 .composer-foot {
   display: flex;
@@ -1110,6 +1123,11 @@ a {
 }
 .member .n {
   flex: 1;
+  min-width: 0;
+}
+.member .btn-text {
+  flex: none;
+  margin-right: -10px;
 }
 .badge {
   font-size: 12px;
@@ -1168,13 +1186,71 @@ a {
   color: var(--muted);
   margin: 18px 0 6px;
 }
-.invite-box {
+/* 输入框与按钮同行：输入框自适应，按钮固定宽且文字不折行 */
+.field-row {
   display: flex;
   gap: 8px;
 }
-.invite-box .input {
-  font-size: 13px;
+.field-row .input {
+  flex: 1;
+  min-width: 0;
+}
+.field-row .btn {
+  flex: none;
+  min-width: 76px;
+  white-space: nowrap;
+}
+
+/* 邀请链接：只读展示独占一行，操作按钮在下方等宽平分 */
+.invite-link {
   color: var(--ink-2);
+}
+.action-row {
+  display: flex;
+  gap: 8px;
+  margin-top: 8px;
+}
+.action-row .btn {
+  flex: 1;
+  white-space: nowrap;
+}
+
+/* 次要文字按钮：破坏性操作不与主操作争抢视觉重量 */
+.btn-text {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  min-height: 40px;
+  padding: 0 10px;
+  border: 0;
+  border-radius: 10px;
+  background: transparent;
+  font-size: 14px;
+  white-space: nowrap;
+  user-select: none;
+  touch-action: manipulation;
+}
+.btn-text:active {
+  background: var(--paper-2);
+}
+.btn-text:disabled {
+  opacity: 0.45;
+  pointer-events: none;
+}
+.btn-text.danger {
+  color: var(--danger);
+}
+.inline-action {
+  display: flex;
+  align-items: center;
+  gap: 4px;
+  margin-top: 6px;
+}
+.inline-action .btn-text {
+  margin-left: -10px;
+}
+.danger-note {
+  margin: 0 0 10px;
 }
 
 .join-card {
@@ -1285,12 +1361,6 @@ a {
 }
 .btn.primary:not(:disabled) {
   box-shadow: 0 3px 10px rgba(181, 65, 44, 0.25);
-}
-.tabs button {
-  transition:
-    background 0.2s ease,
-    color 0.2s ease,
-    box-shadow 0.2s ease;
 }
 .icon-btn {
   transition:
@@ -1445,10 +1515,6 @@ a {
   position: relative;
   z-index: 1;
   transition: color 0.2s ease;
-}
-.seg button.on {
-  background: transparent;
-  box-shadow: none;
 }
 .seg-thumb {
   position: absolute;
@@ -1656,6 +1722,7 @@ a {
   color: rgba(255, 255, 255, 0.55);
   padding: 6px 6px 2px;
 }
+/* border-color 简写会一并重置顶边，这里把顶边恢复为 currentColor */
 .spinner.light {
   border-color: rgba(255, 255, 255, 0.35);
   border-top-color: currentColor;

@@ -9,6 +9,7 @@ import { writeHomeMode } from "../home-mode";
 import { BoardSizeField, readBoardSize } from "../ui/BoardSizeField";
 import { openPage, openPanel, routes, showHome, useRoute } from "../router";
 import { Icon } from "../ui/Icon";
+import { Tabs } from "../ui/Tabs";
 import { Sheet } from "../ui/Sheet";
 import { toast } from "../ui/Toast";
 import { LocalBoardsPanel } from "./LocalBoardsPage";
@@ -60,14 +61,17 @@ export function HomePage(props: {
           </button>
         )}
       </div>
-      <nav class="play-modes" aria-label={t("home.playModesAria")}>
-        <button type="button" aria-current={!local ? "page" : undefined} onClick={() => showHome()}>
-          {t("home.onlineRooms")}
-        </button>
-        <button type="button" aria-current={local ? "page" : undefined} onClick={() => showHome("local")}>
-          {t("home.localBoards")}
-        </button>
-      </nav>
+      <Tabs
+        class="play-modes"
+        kind="page"
+        label={t("home.playModesAria")}
+        active={local ? "local" : "online"}
+        onPick={(mode) => showHome(mode)}
+        items={[
+          { key: "online", label: t("home.onlineRooms") },
+          { key: "local", label: t("home.localBoards") },
+        ]}
+      />
       <section hidden={local} aria-label={t("home.onlineRooms")}>
         {user ? (
           <RoomsPanel key={user.id} active={!local} connection={props.connection} connectionError={props.connectionError} onRetry={props.onRetry} />
@@ -183,17 +187,16 @@ function RoomsPanel(props: { active: boolean; connection: ConnectionStatus; conn
         {t("home.createRoomBtn")}
       </button>
 
-      <div class="tabs" role="tablist">
-        <button class={tab === "owned" ? "active" : ""} onClick={() => pickTab("owned")}>
-          {t("home.tabOwned")}{lists ? ` ${lists.owned.length}` : ""}
-        </button>
-        <button class={tab === "joined" ? "active" : ""} onClick={() => pickTab("joined")}>
-          {t("home.tabJoined")}{lists ? ` ${lists.joined.length}` : ""}
-        </button>
-        <button class={tab === "deleted" ? "active" : ""} onClick={() => pickTab("deleted")}>
-          {t("home.tabDeleted")}
-        </button>
-      </div>
+      <Tabs
+        label={t("home.roomTabsAria")}
+        active={tab}
+        onPick={pickTab}
+        items={[
+          { key: "owned", label: `${t("home.tabOwned")}${lists ? ` ${lists.owned.length}` : ""}` },
+          { key: "joined", label: `${t("home.tabJoined")}${lists ? ` ${lists.joined.length}` : ""}` },
+          { key: "deleted", label: t("home.tabDeleted") },
+        ]}
+      />
 
       <div class="room-list" aria-label={t("home.roomListAria")}>
         {props.connection !== "ready" && <RoomConnectionInfo connection={props.connection} error={props.connectionError} onRetry={props.onRetry} />}

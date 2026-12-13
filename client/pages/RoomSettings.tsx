@@ -17,6 +17,8 @@ export function RoomSettingsSheet(props: { store: RoomStore }) {
   const [confirmName, setConfirmName] = useState("");
   const [busy, setBusy] = useState(false);
   const link = `${location.origin}/r/${room.id}?c=${room.inviteCode}`;
+  const nameDirty = !!name.trim() && name.trim() !== room.name;
+  const canShare = "share" in navigator;
 
   async function call(fn: () => Promise<{ warning?: string }>, ok?: string) {
     setBusy(true);
@@ -59,17 +61,18 @@ export function RoomSettingsSheet(props: { store: RoomStore }) {
     <Sheet title={t("roomSettings.title")} onClose={closePanel} closeDisabled={busy}>
       {isOwner ? (
         <div class="field">
-          <label>{t("roomSettings.roomNameLabel")}</label>
-          <div class="invite-box">
+          <label for="room-settings-name">{t("roomSettings.roomNameLabel")}</label>
+          <div class="field-row">
             <input
+              id="room-settings-name"
               class="input"
               value={name}
               maxLength={LIMITS.roomNameMax * 2}
               onInput={(e) => setName(e.currentTarget.value)}
             />
             <button
-              class="btn"
-              disabled={busy || !name.trim() || name.trim() === room.name}
+              class={`btn ${nameDirty ? "primary" : "quiet"}`}
+              disabled={busy || !nameDirty}
               onClick={() => patch({ name }, t("roomSettings.renamed"))}
             >
               {t("common.save")}
@@ -81,28 +84,38 @@ export function RoomSettingsSheet(props: { store: RoomStore }) {
       )}
 
       <div class="section-title">{t("roomSettings.inviteFriends")}</div>
-      <div class="invite-box">
-        <input class="input" value={link} readOnly onFocus={(e) => e.currentTarget.select()} />
-        <button class="btn" onClick={copy}>
-          {t("common.copy")}
+      <input
+        class="input invite-link"
+        value={link}
+        readOnly
+        aria-label={t("roomSettings.inviteLinkLabel")}
+        onFocus={(e) => e.currentTarget.select()}
+      />
+      <div class="action-row">
+        <button class="btn primary" onClick={copy}>
+          {t("roomSettings.copyLinkBtn")}
         </button>
-      </div>
-      <div style={{ display: "flex", gap: 8, marginTop: 8 }}>
-        {"share" in navigator && (
-          <button class="btn small" onClick={share}>
+        {canShare && (
+          <button class="btn" onClick={share}>
             {t("roomSettings.shareBtn")}
           </button>
         )}
-        {isOwner && (
+      </div>
+      {isOwner && (
+        <div class="inline-action">
           <button
-            class="btn small"
+            class="btn-text danger"
             disabled={busy}
-            onClick={() => call(() => api(`/api/rooms/${room.id}/invite/reset`, { body: {} }), t("roomSettings.inviteReset"))}
+            onClick={() => {
+              if (confirm(t("roomSettings.resetInviteConfirm")))
+                call(() => api(`/api/rooms/${room.id}/invite/reset`, { body: {} }), t("roomSettings.inviteReset"));
+            }}
           >
             {t("roomSettings.resetInviteBtn")}
           </button>
-        )}
-      </div>
+          <span class="hint">{t("roomSettings.resetInviteHint")}</span>
+        </div>
+      )}
 
       {isOwner && (
         <>
@@ -147,7 +160,8 @@ export function RoomSettingsSheet(props: { store: RoomStore }) {
           {m.role === "owner" && <span class="badge owner">{t("roomSettings.ownerBadge")}</span>}
           {isOwner && m.role !== "owner" && (
             <button
-              class="btn small danger"
+              class="btn-text danger"
+              aria-label={t("roomSettings.kickAria", { name: m.username })}
               disabled={busy}
               onClick={() => {
                 if (confirm(t("roomSettings.kickConfirm", { name: m.username })))
@@ -167,7 +181,12 @@ export function RoomSettingsSheet(props: { store: RoomStore }) {
             <p class="hint">
               {t("roomSettings.deleteRoomHint", { days: LIMITS.purgeDays, name: room.name })}
             </p>
-            <input class="input" value={confirmName} onInput={(e) => setConfirmName(e.currentTarget.value)} />
+            <input
+              class="input"
+              aria-label={t("roomSettings.confirmNameLabel")}
+              value={confirmName}
+              onInput={(e) => setConfirmName(e.currentTarget.value)}
+            />
             <div class="sheet-actions">
               <button class="btn" disabled={busy} onClick={closePanel}>
                 {t("common.cancel")}
@@ -188,28 +207,34 @@ export function RoomSettingsSheet(props: { store: RoomStore }) {
             </div>
           </div>
         ) : (
-          <button class="btn danger block" disabled={busy} onClick={() => {
-            setConfirmName("");
-            openPanel({ kind: "room-delete" });
-          }}>
-            {t("roomSettings.deleteRoomBtn")}
-          </button>
+          <>
+            <p class="hint danger-note">{t("roomSettings.deleteRoomBrief", { days: LIMITS.purgeDays })}</p>
+            <button class="btn danger block" disabled={busy} onClick={() => {
+              setConfirmName("");
+              openPanel({ kind: "room-delete" });
+            }}>
+              {t("roomSettings.deleteRoomBtn")}
+            </button>
+          </>
         )
       ) : (
-        <button
-          class="btn danger block"
-          disabled={busy}
-          onClick={() => {
-            if (confirm(t("roomSettings.leaveConfirm")))
-              call(async () => {
-                const result = await api(`/api/rooms/${room.id}/leave`, { body: {} });
-                showHome("online", href);
-                return result;
-              }, t("roomSettings.leftRoom"));
-          }}
-        >
-          {t("roomSettings.leaveRoomBtn")}
-        </button>
+        <>
+          <p class="hint danger-note">{t("roomSettings.leaveRoomBrief")}</p>
+          <button
+            class="btn danger block"
+            disabled={busy}
+            onClick={() => {
+              if (confirm(t("roomSettings.leaveConfirm")))
+                call(async () => {
+                  const result = await api(`/api/rooms/${room.id}/leave`, { body: {} });
+                  showHome("online", href);
+                  return result;
+                }, t("roomSettings.leftRoom"));
+            }}
+          >
+            {t("roomSettings.leaveRoomBtn")}
+          </button>
+        </>
       )}
     </Sheet>
   );

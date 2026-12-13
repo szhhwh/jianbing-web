@@ -1,6 +1,7 @@
 import { useState } from "preact/hooks";
 import { t } from "../../shared/i18n";
 import { isBoardSize, MAX_BOARD_SIDE, type BoardSize } from "../../shared/rules";
+import { Tabs } from "./Tabs";
 
 export function readBoardSize(form: HTMLFormElement): BoardSize | undefined {
   const fields = new FormData(form);
@@ -15,14 +16,15 @@ export function BoardSizeField({ first = false }: { first?: boolean }) {
   return (
     <fieldset class="board-size">
       <legend>{first ? t("boards.firstSizeLabel") : t("boards.sizeLabel")}</legend>
-      <div class="tabs">
-        <button type="button" class={!fixed ? "active" : ""} aria-pressed={!fixed} onClick={() => setFixed(false)}>
-          {t("boards.unlimited")}
-        </button>
-        <button type="button" class={fixed ? "active" : ""} aria-pressed={fixed} onClick={() => setFixed(true)}>
-          {t("boards.fixed")}
-        </button>
-      </div>
+      <Tabs
+        label={t("boards.sizeLabel")}
+        active={fixed ? "fixed" : "unlimited"}
+        onPick={(key) => setFixed(key === "fixed")}
+        items={[
+          { key: "unlimited", label: t("boards.unlimited") },
+          { key: "fixed", label: t("boards.fixed") },
+        ]}
+      />
       {fixed && (
         <div class="board-dimensions">
           {(["width", "height"] as const).map((side) => (
