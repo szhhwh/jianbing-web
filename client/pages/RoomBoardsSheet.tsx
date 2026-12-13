@@ -15,9 +15,10 @@ export function RoomBoardsSheet(props: {
   owner: boolean;
   activeLineCount: number;
   activeEditedAt: number | null;
+  previewId?: string;
   loadingPreview: boolean;
 }) {
-  const { panel, panels, closePanel, returningToPanel } = useRoute();
+  const { panel, panels, closePanel, closePanels, returningToPanel } = useRoute();
   const creating = props.owner && panel?.kind === "new-room-board";
   const [switching, setSwitching] = useState(false);
   const [error, setError] = useState("");
@@ -30,6 +31,12 @@ export function RoomBoardsSheet(props: {
   } : board));
   const managing = props.owner && panels.some((item) => item.kind === "room-manage");
   const managed = managing ? boards.find((board) => board.id === selection?.id) : undefined;
+
+  function viewBoard(id: string) {
+    if (id === props.state.activeBoardId) return closePanels();
+    if (id === props.previewId) return closePanel();
+    openPanel({ kind: "board-preview", id, activeBoardId: props.state.activeBoardId }, { replaceExisting: true });
+  }
 
   async function activate(boardId: string) {
     if (switching) return;
@@ -92,15 +99,19 @@ export function RoomBoardsSheet(props: {
           <div class="room-list">
             {boards.map((board) => {
               const active = board.id === props.state.activeBoardId;
-              if (!props.owner && !active) return (
+              const viewing = board.id === props.previewId;
+              if (!props.owner && (!active || props.previewId)) return (
                 <button
                   class="room-card"
                   key={board.id}
-                  aria-label={t("boards.viewBoardAria", { name: board.name })}
-                  onClick={() => openPanel({ kind: "board-preview", id: board.id, activeBoardId: props.state.activeBoardId })}
+                  aria-label={active ? t("boards.returnToActive") : t("boards.viewBoardAria", { name: board.name })}
+                  aria-current={viewing}
+                  onClick={() => viewBoard(board.id)}
                 >
                   <BoardDetails board={board} />
-                  <span class="board-card-action">{t("boards.viewBoard")}</span>
+                  <span class="board-card-action">
+                    {active ? t("boards.activeBoard") : viewing ? t("boards.viewingBoard") : t("boards.viewBoard")}
+                  </span>
                   <Icon name="chevronRight" size="sm" class="room-card-chevron" />
                 </button>
               );

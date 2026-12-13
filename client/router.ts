@@ -131,10 +131,14 @@ export function useRoute() {
   };
 }
 
-export function openPanel(panel: Panel) {
+export function openPanel(panel: Panel, options?: { replaceExisting?: boolean }) {
   if (afterPop) return;
   const { href, entry } = snapshot;
-  write("pushState", href, { ...entry, panels: [...entry.panels, panel] });
+  const index = options?.replaceExisting ? entry.panels.findIndex((item) => item.kind === panel.kind) : -1;
+  const panels = index < 0 ? entry.panels : entry.panels.slice(0, index);
+  const push = () => write("pushState", href, { ...entry, panels: [...panels, panel] });
+  if (index < 0) push();
+  else pop(entry.panels.length - index, push);
 }
 
 export function replacePanel(panel: Panel) {

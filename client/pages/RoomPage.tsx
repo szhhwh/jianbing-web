@@ -460,7 +460,8 @@ function RoomView(props: {
   const selLine = store.selected ? store.lines.get(store.selected.lineId) : undefined;
   const selCh = store.selected ? store.grid.get(`${store.selected.x},${store.selected.y}`)?.ch : undefined;
   const settings = status !== "ended" && room && (panel?.kind === "room-settings" || panel?.kind === "room-delete");
-  const boardsOpen = !!props.online && !preview && panels.some((item) => item.kind === "room-boards") && status === "open";
+  const boardsOpen = !!props.online && status === "open" && panels.some((item) => item.kind === "room-boards")
+    && (!preview || loadingPreview || panel?.kind === "room-boards");
   const backToList = () => showHome(store.guest ? "local" : "online", href);
 
   const roomView = (
@@ -481,8 +482,7 @@ function RoomView(props: {
           </div>
         ) : (
           <button class="room-title" onClick={() => {
-            if (preview) closePanel();
-            else if (composerOpen) replacePanel({ kind: "room-boards" });
+            if (composerOpen) replacePanel({ kind: "room-boards" });
             else openPanel({ kind: "room-boards" });
           }} aria-haspopup="dialog">
             <div class="t">{room?.name ?? "　"}</div>
@@ -787,6 +787,7 @@ function RoomView(props: {
           owner={session.me?.role === "owner"}
           activeLineCount={session.lines.size}
           activeEditedAt={session.lastBoardEditAt}
+          previewId={preview?.boardId}
           loadingPreview={loadingPreview}
         />
       )}

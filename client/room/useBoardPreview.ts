@@ -13,7 +13,7 @@ export function useBoardPreview(session: RoomStore, state?: RoomBoards) {
     : undefined;
   const [snapshot, setSnapshot] = useState<RoomStore | null>(null);
   const [error, setError] = useState("");
-  const preview = snapshot?.boardId === board?.id ? snapshot : null;
+  const preview = board ? snapshot : null;
 
   useEffect(() => {
     if (!request || session.status === "ended") return;
@@ -22,9 +22,11 @@ export function useBoardPreview(session: RoomStore, state?: RoomBoards) {
   }, [request, board, error, session.status]);
 
   useEffect(() => {
-    setSnapshot(null);
     setError("");
-    if (!board) return;
+    if (!board) {
+      setSnapshot(null);
+      return;
+    }
     const controller = new AbortController();
     const { signal } = controller;
     void api<{ lines: Line[] }>(`/api/rooms/${session.roomId}/boards/${board.id}`, { signal })
@@ -37,5 +39,5 @@ export function useBoardPreview(session: RoomStore, state?: RoomBoards) {
     return () => controller.abort();
   }, [session, board?.id, board?.savedAt]);
 
-  return { preview, loading: !!board && !preview };
+  return { preview, loading: !!board && preview?.boardId !== board.id };
 }

@@ -180,6 +180,7 @@ export const zhCN = {
     ownerSwitchHint: "切换后，房间里的所有成员都会同步进入该诗盘。",
     memberSwitchHint: "其他诗盘可以查看，只有房主可以切换大家一起玩的诗盘。",
     viewBoard: "查看",
+    viewingBoard: "正在查看",
     viewBoardAria: "查看{name}",
     readOnly: "仅查看",
     loadingPreview: "正在读取诗盘…",
