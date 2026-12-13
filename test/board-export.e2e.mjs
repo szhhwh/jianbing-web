@@ -269,6 +269,21 @@ async function onlineExport(owner, member) {
   await click(member, "返回当前诗盘");
   await waitCount(member, 0);
   await waitFor(member, 'document.querySelector("button.composer-pill")');
+  const backFromPreview = async () => {
+    await browser(member, "click", ".room-title");
+    await click(member, "查看秋思");
+    await waitFor(member, 'document.querySelector(".preview-bar")');
+    await click(member, "返回");
+    await waitFor(member, '!document.querySelector(".preview-bar")');
+    assert.equal(await browser(member, "get", "url"), new URL("/", base).href);
+    await waitFor(member, 'document.querySelector(".home-page .tabs") && !document.querySelector(".sheet")');
+  };
+  await backFromPreview();
+  await browser(member, "find", "role", "button", "click", "--name", "我加入的");
+  await browser(member, "click", ".room-list .room-card");
+  await waitFor(member, 'document.querySelector("button.composer-pill")');
+  await backFromPreview();
+  assert.match(await browser(member, "get", "text", ".tabs .active"), /我加入的/);
   assert.doesNotMatch(await browser(owner, "errors"), /\S/);
   assert.doesNotMatch(await browser(member, "errors"), /\S/);
 }

@@ -469,7 +469,7 @@ function RoomView(props: {
       <div ref={boardViewportRef} class="board-surface" />
 
       <div class="topbar" ref={topRef}>
-        <button class="icon-btn" aria-label={t("common.back")} onClick={preview ? closePanel : backToList}>
+        <button class="icon-btn" aria-label={t("common.back")} onClick={backToList}>
           <Icon name="back" />
         </button>
         {store.guest ? (
