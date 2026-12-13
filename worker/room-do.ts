@@ -502,7 +502,8 @@ export class RoomDO extends DurableObject<Env> {
     if (this.purgeAt !== null) return { ok: true, purgeAt: this.purgeAt };
     const deletedAt = Date.now();
     const purgeAt = deletedAt + LIMITS.purgeDays * DAY;
-    await this.setDeletion({ deletedAt, purgeAt });
+    const failure = await this.setDeletion({ deletedAt, purgeAt });
+    if (failure) return failure;
     return { ok: true, purgeAt };
   }
 
@@ -510,18 +511,24 @@ export class RoomDO extends DurableObject<Env> {
     if (!this.room) return { ok: false, error: t("worker.roomNotFound"), status: 404 };
     if (this.room.ownerId !== userId) return { ok: false, error: t("worker.ownerOnlyRestoreRoom"), status: 403 };
     if (this.purgeAt && this.purgeAt <= Date.now()) return { ok: false, error: t("worker.roomPurgeExpired"), status: 404 };
-    if (this.deletedAt !== null) await this.setDeletion(null);
+    if (this.deletedAt !== null) {
+      const failure = await this.setDeletion(null);
+      if (failure) return failure;
+    }
     return { ok: true };
   }
 
-  private async setDeletion(deletion: { deletedAt: number; purgeAt: number } | null) {
+  private async setDeletion(deletion: { deletedAt: number; purgeAt: number } | null): Promise<RoomErr | null> {
     // 同一次提交保存删除状态和同步闹钟，列表和进房都读取提交后的状态。
-    const failure = await this.ctx.blockConcurrencyWhile(async () => {
+    const failure = await this.ctx.blockConcurrencyWhile<RoomErr | null>(async () => {
+      const syncAt = Date.now() + SYNC_DELAY_MS;
+      let current: number | null = null;
+      let alarmChanged = false;
       try {
-        await this.ctx.storage.transaction(async (storage) => {
-          const syncAt = Date.now() + SYNC_DELAY_MS;
-          const current = await storage.getAlarm();
-          if (current === null || current > syncAt) await storage.setAlarm(syncAt);
+        current = await this.ctx.storage.getAlarm();
+        alarmChanged = current === null || current > syncAt;
+        if (alarmChanged) await this.ctx.storage.setAlarm(syncAt);
+        this.ctx.storage.transactionSync(() => {
           if (deletion) {
             this.setMeta("deleted_at", deletion.deletedAt);
             this.setMeta("purge_at", deletion.purgeAt);
@@ -531,8 +538,18 @@ export class RoomDO extends DurableObject<Env> {
           this.markIndexDirty();
         });
       } catch (error) {
-        // 事务已回滚，在并发门之外返回错误，避免重置仍在使用的房间。
-        return { error };
+        // SQLite 事务已同步回滚；同时恢复原闹钟，避免留下无对应状态的定时任务。
+        if (alarmChanged) {
+          try {
+            if (current === null) await this.ctx.storage.deleteAlarm();
+            else await this.ctx.storage.setAlarm(current);
+          } catch (rollbackError) {
+            console.error("room deletion alarm rollback failed", rollbackError);
+          }
+        }
+        // 在并发门之外返回错误，避免重置仍在使用的房间。
+        console.error("room deletion failed", error);
+        return { ok: false, error: t("worker.internalError"), status: 500 };
       }
       this.deletedAt = deletion?.deletedAt ?? null;
       this.purgeAt = deletion?.purgeAt ?? null;
@@ -544,7 +561,7 @@ export class RoomDO extends DurableObject<Env> {
       }
       return null;
     });
-    if (failure) throw failure.error;
+    return failure;
   }
 
   /** 定时任务兜底：到期未清除的房间立即清除。 */
