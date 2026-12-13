@@ -196,8 +196,8 @@ export class BoardRenderer {
     return true;
   }
 
-  locate(line: Line) {
-    if (DUR.ripple) this.ripples.push({ g: line, start: performance.now(), location: line.id });
+  locate(line: Line, delay: number) {
+    if (DUR.ripple) this.ripples.push({ g: line, start: performance.now() + delay, location: line.id });
   }
 
   onLineEvent({ prev, next, settle, by }: LineEvent) {

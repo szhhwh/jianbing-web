@@ -88,6 +88,7 @@ export class Board {
   }
 
   destroy() {
+    this.clearLocation();
     this.ro.disconnect();
     this.unsubs.forEach((u) => u());
     cancelAnimationFrame(this.raf);
@@ -133,13 +134,14 @@ export class Board {
   }
 
   private camChanged() {
+    this.requestRender();
+    if (this.locatedId) return;
     const size = this.store.size;
     if (size) {
       const offset = (this.insets.top - this.insets.bottom) / (2 * this.cam.z);
       this.cam.x = Math.max(CELL / 2, Math.min(this.cam.x, (size.width - 0.5) * CELL));
       this.cam.y = Math.max(CELL / 2, Math.min(this.cam.y + offset, (size.height - 0.5) * CELL)) - offset;
     }
-    this.requestRender();
     if (this.camSaveTimer || this.store.readOnly) return;
     this.camSaveTimer = setTimeout(() => {
       this.camSaveTimer = null;
@@ -162,25 +164,31 @@ export class Board {
   }
 
   locateLine(line: Line, area: DOMRect) {
-    this.stopCamMotion();
-    this.zoomFocus = null;
-    this.previousCam ??= this.cam;
-    if (this.locatedId !== line.id) this.renderer.locate(line);
-    this.locatedId = line.id;
     const bounds = lineBounds(line);
     const viewport = this.viewport.getBoundingClientRect();
     const zoom = Math.min(1, Math.max(1, area.width - 32) / ((bounds.x1 - bounds.x0 + 1) * CELL),
       Math.max(1, area.height - 24) / ((bounds.y1 - bounds.y0 + 1) * CELL));
-    this.cam = {
+    const target = {
       x: (bounds.x0 + bounds.x1 + 1) * CELL / 2,
       y: (bounds.y0 + bounds.y1 + 1) * CELL / 2 + (viewport.top + viewport.height / 2 - area.top - area.height / 2) / zoom,
       z: zoom,
     };
-    this.requestRender();
+    const current = this.camAnim?.to ?? this.cam;
+    const changed = this.locatedId !== line.id;
+    if (!changed && target.x === current.x && target.y === current.y && target.z === current.z) return;
+    const duration = this.locatedId && changed ? CAMERA_ANIMATION_MS : 0;
+    this.stopCamMotion();
+    this.previousCam ??= this.cam;
+    this.locatedId = line.id;
+    this.viewport.toggleAttribute("data-locating", true);
+    this.animateCam(target, duration);
+    if (changed) this.renderer.locate(line, duration);
   }
 
   clearLocation() {
     if (!this.previousCam) return;
+    this.stopCamMotion();
+    this.viewport.removeAttribute("data-locating");
     this.cam = this.previousCam;
     this.previousCam = undefined;
     this.locatedId = undefined;

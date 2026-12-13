@@ -147,6 +147,58 @@ test("统计沿用页面、诗句和操作条动效，定位返回保留查询�
   });
 });
 
+test("统计切换重复句时平移镜头，返回时等统计页盖住盘面再恢复工具栏", async () => {
+  await withPoemBoard(async ({ browser, click, evaluate }) => {
+    await click("更多");
+    await browser("wait", "--fn", 'document.querySelector(".sheet")?.getAnimations().length === 0');
+    await click("诗盘统计");
+    await browser("wait", ".stats-page");
+    await browser("click", ".stats-content [role=tab]:last-child");
+    await browser("wait", "--fn", 'getComputedStyle(document.querySelector(".stats-overview")).visibility === "hidden"');
+    await click("重复");
+    await browser("click", ".stats-line");
+    await browser("wait", "--fn", 'document.querySelector(".stats-locator")?.getAnimations().length === 0');
+    const positions = await evaluate(async () => {
+      const canvas = document.querySelector(".board-canvas");
+      const probe = document.createElement("canvas");
+      probe.width = canvas.width;
+      probe.height = 1;
+      const context = probe.getContext("2d", { willReadFrequently: true });
+      const samples = new Set();
+      document.querySelector(".stats-locator .btn").click();
+      const start = performance.now();
+      while (performance.now() - start < 600) {
+        await new Promise(resolve => requestAnimationFrame(resolve));
+        context.clearRect(0, 0, probe.width, 1);
+        context.drawImage(canvas, 0, -10);
+        const pixels = context.getImageData(0, 0, probe.width, 1).data;
+        const grid = pixels.findIndex((value, index) => index % 4 === 0 && value < pixels[0] - 5);
+        if (grid >= 0) samples.add(grid / 4);
+      }
+      return [...samples];
+    });
+    assert.match(await browser("get", "text", ".stats-locator"), /第 2/);
+    const exposed = await evaluate(async () => {
+      const page = document.querySelector(".stats-page");
+      const toolbar = document.querySelector(".topbar");
+      const frames = [];
+      document.querySelector(".stats-locator .primary").click();
+      const start = performance.now();
+      while (performance.now() - start < 600) {
+        await new Promise(resolve => requestAnimationFrame(resolve));
+        const opacity = Number(getComputedStyle(page).opacity);
+        if (opacity < 1 && getComputedStyle(toolbar).visibility === "visible") frames.push(opacity);
+      }
+      return frames;
+    });
+    assert.ok(positions.length > 2, `切换位置时只观察到这些网格坐标 ${positions}`);
+    assert.deepEqual(exposed, [], `返回时工具栏露出，统计页透明度为 ${exposed}`);
+    assert.ok(await evaluate(() => getComputedStyle(document.querySelector(".topbar")).visibility === "visible"));
+    assert.doesNotMatch(await evaluate(() => document.querySelector(".stats-page").textContent), /点按定位|点诗句回到盘面/);
+    assert.equal(await evaluate(() => document.querySelector(".stats-scene button, .stats-scene svg")), null);
+  }, { fixture: denseBoard });
+});
+
 test("固定盘重载后保留尺寸，整行落子成功，旋转越界无法落子", async () => {
   await withPoemBoard(async ({ browser, click, evaluate }) => {
     assert.match(await browser("get", "text", ".room-title .s"), /7 × 3 格/);

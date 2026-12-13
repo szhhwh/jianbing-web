@@ -10,7 +10,7 @@ import { openPanel, replacePanel, useRoute } from "../router";
 import { Icon } from "../ui/Icon";
 import { haptic, stagger } from "../ui/motion";
 import { Tabs } from "../ui/Tabs";
-import { usePanel } from "../ui/usePanel";
+import { afterMotion, usePanel } from "../ui/usePanel";
 import { StatsCatalog, type CatalogOptions, type NameOf } from "./StatsCatalog";
 import "./board-stats.css";
 
@@ -60,9 +60,7 @@ function Overview({ stats, store, self, nameOf, show, close }: {
         <div class="stats-scene">
           <span>{nameOf && count ? t("stats.writers", { count: authors.length }) : labels.local}</span>
           <div><b class="bump" key={count}>{count}</b>{labels.unit}</div>
-          <button class="btn-text" onClick={() => show("all")}>
-            {t("stats.unique", { count: stats.groups.size })}<Icon name="chevronRight" size="xs" />
-          </button>
+          <span class="stats-unique">{t("stats.unique", { count: stats.groups.size })}</span>
         </div>
         <div class="stats-numbers">
           {(["characters", "occupied", "shared"] as const).map(metric => (
@@ -78,7 +76,7 @@ function Overview({ stats, store, self, nameOf, show, close }: {
         </div>
       ) : (
         <>
-          <div class="stats-title"><h3>{labels.mostLinked}</h3>{best && labels.locate}</div>
+          <div class="stats-title"><h3>{labels.mostLinked}</h3></div>
           {best ? (
             <button class="room-card stats-feature" style={stagger(1, "card")} onClick={() => {
               haptic("light");
@@ -116,13 +114,15 @@ function Overview({ stats, store, self, nameOf, show, close }: {
   );
 }
 
-function Locator({ boardRef, group, nameOf }: { boardRef: BoardRef; group: Placement[]; nameOf?: NameOf }) {
+function Locator({ boardRef, lineId, group, nameOf }: { boardRef: BoardRef; lineId: string; group: Placement[]; nameOf?: NameOf }) {
   const { panel, closePanel } = useRoute();
   const area = useRef<HTMLDivElement>(null);
-  const index = panel?.kind === "board-locate" ? group.findIndex(item => item.line.id === panel.lineId) : -1;
+  const active = panel?.kind === "board-locate";
+  const index = group.findIndex(item => item.line.id === lineId);
   const line = group[index]?.line;
   useLayoutEffect(() => () => boardRef.current?.clearLocation(), [boardRef]);
   useLayoutEffect(() => {
+    if (!active) return;
     if (!line) {
       closePanel();
       return;
@@ -131,10 +131,10 @@ function Locator({ boardRef, group, nameOf }: { boardRef: BoardRef; group: Place
     const observer = new ResizeObserver(() => boardRef.current?.locateLine(line, space.getBoundingClientRect()));
     observer.observe(space);
     return () => observer.disconnect();
-  }, [line, boardRef]);
-  if (!line || panel?.kind !== "board-locate") return null;
+  }, [line, boardRef, active]);
+  if (!line) return null;
   return (
-    <div class="panel stats-location">
+    <div class="panel stats-location" inert={!active}>
       <button class="icon-btn" aria-label={labels.return} onClick={closePanel}><Icon name="back" /></button>
       <div class="stats-space" ref={area} />
       <div class="card bar-enter stats-locator">
@@ -147,6 +147,7 @@ function Locator({ boardRef, group, nameOf }: { boardRef: BoardRef; group: Place
         </div>
         {group.length > 1 && (
           <button class="btn small" onClick={() => {
+            if (!active) return;
             haptic("tick");
             replacePanel({ ...panel, lineId: group[(index + 1) % group.length].line.id });
           }}>{labels.next}</button>
@@ -166,7 +167,13 @@ export function BoardStatsPage({ store, session, boardRef }: { store: RoomStore;
   const hits = useMemo(() => searchLines(stats, options.query, options.scope, options.order), [stats, options]);
   const self = session.me?.userId;
   const nameOf = store.guest ? undefined : (author: string) => author === self ? labels.me : session.memberName(author);
-  const located = panel?.kind === "board-locate" ? panel : null;
+  const active = panel?.kind === "board-locate" ? panel : null;
+  const [retained, setRetained] = useState(active);
+  useLayoutEffect(() => {
+    if (active) setRetained(active);
+    else if (retained) return afterMotion(container.current!, () => setRetained(null));
+  }, [active, retained]);
+  const located = active ?? retained;
   const line = located && store.lines.get(located.lineId);
   const matching = line && located.fromCatalog && hits.groups.find(items => items[0].line.text === line.text);
   const show: ShowLines = (scope, query = "") => {
@@ -176,7 +183,9 @@ export function BoardStatsPage({ store, session, boardRef }: { store: RoomStore;
   };
   return (
     <>
-      <div ref={container} class={`panel stats-page${closing ? " closing" : ""}`} data-locating={located ? "" : undefined}
+      {located && <Locator boardRef={boardRef} lineId={located.lineId}
+        group={matching || (line && stats.groups.get(line.text)) || []} nameOf={nameOf} />}
+      <div ref={container} class={`panel stats-page${closing ? " closing" : ""}`} data-locating={active ? "" : undefined}
         inert={closing || !!located}>
         <div class="stats-content page-enter">
           <header>
@@ -193,7 +202,6 @@ export function BoardStatsPage({ store, session, boardRef }: { store: RoomStore;
           </div>
         </div>
       </div>
-      {located && <Locator boardRef={boardRef} group={matching || (line && stats.groups.get(line.text)) || []} nameOf={nameOf} />}
     </>
   );
 }

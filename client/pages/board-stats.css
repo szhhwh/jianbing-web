@@ -82,9 +82,10 @@
   letter-spacing: -.04em;
   transform-origin: left center;
 }
-.stats-scene .btn-text {
-  margin-left: -10px;
-  color: var(--accent);
+.stats-unique {
+  display: block;
+  padding-block: 10px;
+  font-size: 14px;
 }
 .stats-numbers {
   display: grid;
@@ -311,7 +312,7 @@
   margin: 0 auto 18px;
   transform: rotate(-7deg);
 }
-.room.locating > :not(.board-surface) {
+.board-surface[data-locating] ~ * {
   visibility: hidden !important;
 }
 .stats-location.panel {

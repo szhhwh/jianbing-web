@@ -182,7 +182,6 @@ function RoomView(props: {
   const statsOpen = session.status !== "ended" && statsPanel?.boardId === store.boardId && store.synced;
   const statsOpenRef = useRef(statsOpen);
   statsOpenRef.current = statsOpen;
-  const locating = statsOpen && panel?.kind === "board-locate";
   useEffect(() => {
     if (statsPanel && !loadingPreview && statsPanel.boardId !== store.boardId) closePanels();
   }, [statsPanel, loadingPreview, store.boardId]);
@@ -486,7 +485,7 @@ function RoomView(props: {
   );
 
   const roomView = (
-    <div class={locating ? "room locating" : "room"} ref={roomRef}
+    <div class="room" ref={roomRef}
       inert={connecting || storageFailed || (status === "open" && moreOpen) || statsOpen || !!visibleExport || !!settings || boardsOpen}>
       <div ref={boardViewportRef} class="board-surface" />
 

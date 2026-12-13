@@ -64,7 +64,7 @@ export function StatsCatalog({ hits, empty, self, nameOf, options, onChange }: {
   }, [options]);
   return (
     <section class="stats-catalog">
-      <div class="stats-title"><h3>{labels.catalog}</h3>{labels.locateHint}</div>
+      <div class="stats-title"><h3>{labels.catalog}</h3></div>
       <div class="stats-search">
         <Icon name="search" size="sm" />
         <input class="input" aria-label={labels.search} placeholder={labels.placeholder} autocomplete="off"
