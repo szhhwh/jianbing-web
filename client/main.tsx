@@ -1,4 +1,5 @@
 import { render } from "preact";
+import { lazy, Suspense } from "preact/compat";
 import { useEffect, useRef, useState } from "preact/hooks";
 import type { Me } from "../shared/protocol";
 import { t } from "../shared/i18n";
@@ -8,7 +9,11 @@ import { authDestination, finishAuth, replacePage, routes, showHome, startRouter
 import { Toasts } from "./ui/Toast";
 import { AuthPage } from "./pages/AuthPage";
 import { HomePage, type ConnectionStatus } from "./pages/HomePage";
-import { GuestPage, RoomPage } from "./pages/RoomPage";
+
+// 房间页带着盘面和 pixi：按路由拆出主包，只有真正进入房间时才下载。
+const loadRoomPage = () => import("./pages/RoomPage");
+const RoomPage = lazy(() => loadRoomPage().then(({ RoomPage }) => ({ default: RoomPage })));
+const GuestPage = lazy(() => loadRoomPage().then(({ GuestPage }) => ({ default: GuestPage })));
 import "./styles.css";
 
 // 阻止 iOS Safari 双指缩放整个页面
@@ -96,7 +101,13 @@ function App() {
   }, [route, href, connection, user]);
 
   const retry = () => setAttempt((n) => n + 1);
-  if (route.kind === "guest-board") return <GuestPage key={route.id} boardId={route.id} />;
+  if (route.kind === "guest-board") {
+    return (
+      <Suspense fallback={null}>
+        <GuestPage key={route.id} boardId={route.id} />
+      </Suspense>
+    );
+  }
   if (route.kind === "home") {
     return (
       <HomePage
@@ -116,7 +127,11 @@ function App() {
   return (
     <>
       <div style={{ display: "contents" }} inert={connection !== "ready"}>
-        {route.kind === "room" && user && <RoomPage key={`${user.id}:${route.id}`} roomId={route.id} inviteCode={route.invite} />}
+        {route.kind === "room" && user && (
+          <Suspense fallback={null}>
+            <RoomPage key={`${user.id}:${route.id}`} roomId={route.id} inviteCode={route.invite} />
+          </Suspense>
+        )}
         {route.kind === "auth" && user === null && (
           <AuthPage key={href} mode={route.mode} next={route.next} onAuthed={setUser} />
         )}

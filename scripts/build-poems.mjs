@@ -4,6 +4,7 @@
 // - Werneror/Poetry（MIT）：先秦至清的诗集，按朝代分文件。
 // 繁体统一转为简体；只收录整首都能完整切分的作品，避免为了去重而截断诗句。
 // 全量数据写入 data/poems-full.json.gz（供服务端 D1 导入），另生成较小的 data/poems.json 供游客离线使用。
+// 游客选集只保留客户端用到的字段并以紧凑 JSON 输出，它会被 Service Worker 预缓存。
 // 用法：node scripts/build-poems.mjs
 import { createHash } from "node:crypto";
 import { once } from "node:events";
@@ -316,8 +317,18 @@ async function main() {
     guest.push(poem);
     guestLines += poem[4].length;
   }
-  const guestMeta = { ...meta, scope: "游客离线选集", count: guest.length, lines: guestLines, line_occurrences: guestLines };
-  await writeFile(GUEST_FILE, `${JSON.stringify({ ...guestMeta, poems: guest }, null, 1)}\n`);
+  // 游客选集只保留客户端要用的字段：去掉作品来源，并按紧凑 JSON 输出。
+  const guestPoems = guest.map(([title, author, dynasty, , lines]) => [title, author, dynasty, lines]);
+  const guestMeta = {
+    version,
+    source,
+    format: ["title", "author", "dynasty", "lines"],
+    scope: "游客离线选集",
+    count: guestPoems.length,
+    lines: guestLines,
+    line_occurrences: guestLines,
+  };
+  await writeFile(GUEST_FILE, `${JSON.stringify({ ...guestMeta, poems: guestPoems })}\n`);
 
   console.table(
     [...stats].map(([name, value]) => ({
@@ -330,7 +341,7 @@ async function main() {
     })),
   );
   console.log(`全量：${poems.length} 首，${lineCount} 句（${seenLine.size} 句唯一），版本 ${version}`);
-  console.log(`游客离线：${guest.length} 首，${guestLines} 句 -> ${GUEST_FILE}`);
+  console.log(`游客离线：${guestPoems.length} 首，${guestLines} 句 -> ${GUEST_FILE}`);
   console.log(`服务端数据 -> ${FULL_FILE}`);
 }
 

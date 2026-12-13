@@ -1,4 +1,4 @@
-import { Texture, type Graphics } from "pixi.js";
+import type { Graphics } from "pixi.js";
 import type { Orientation } from "../../shared/rules";
 import type { Line } from "../../shared/protocol";
 
@@ -86,19 +86,3 @@ export function hatch(g: Graphics, x: number, y: number, size: number) {
   }
 }
 
-let bleed: Texture | undefined;
-
-/** White radial falloff from full to no opacity; tinted with ink for the glyph bleed. */
-export function bleedTexture() {
-  if (bleed) return bleed;
-  const size = 128;
-  const canvas = document.createElement("canvas");
-  canvas.width = canvas.height = size;
-  const ctx = canvas.getContext("2d")!;
-  const gradient = ctx.createRadialGradient(size / 2, size / 2, 0, size / 2, size / 2, size / 2);
-  gradient.addColorStop(0, "rgba(255,255,255,1)");
-  gradient.addColorStop(1, "rgba(255,255,255,0)");
-  ctx.fillStyle = gradient;
-  ctx.fillRect(0, 0, size, size);
-  return (bleed = Texture.from(canvas));
-}

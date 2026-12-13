@@ -2,7 +2,7 @@ import type { PoemSuggestion } from "../../shared/protocol";
 import { t } from "../../shared/i18n";
 import poemUrl from "../../data/poems.json?url&no-inline";
 
-type Poem = [title: string, author: string, dynasty: string, collection: string, lines: string[]];
+type Poem = [title: string, author: string, dynasty: string, lines: string[]];
 let corpus: Promise<{ poems: Poem[] }> | undefined;
 
 export async function suggestGuestPoems(q: string, must: string): Promise<PoemSuggestion[]> {
@@ -18,7 +18,7 @@ export async function suggestGuestPoems(q: string, must: string): Promise<PoemSu
   const { poems } = await corpus;
   const chars = [...new Set(q)];
   const matches = new Map<string, { item: PoemSuggestion; score: number }>();
-  for (const [title, author, dynasty, , lines] of poems) {
+  for (const [title, author, dynasty, lines] of poems) {
     for (const text of lines) {
       if (matches.has(text) || (must && !text.includes(must))) continue;
       let score = 0;

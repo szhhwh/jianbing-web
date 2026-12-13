@@ -1,0 +1,6 @@
+# 生成的诗词数据：每次重建都是整文件重写，按二进制处理，避免逐行 diff 与换行转换。
+# 重新生成用 node scripts/build-poems.mjs，内容以该脚本输出为准。
+data/poems.json -diff -text linguist-generated=true
+
+# 服务端全量诗词数据同样是构建产物，本地可随时重建。
+data/poems-full.json.gz -diff -text linguist-generated=true

@@ -1,3 +1,4 @@
+// init 里用 skipExtensionImports 跳过了环境扩展集，滤镜系统要自己引入（官方文档：使用前引入）。
 import "pixi.js/filters";
 import { autoDetectRenderer, Container, Graphics, ImageSource, Texture, type Renderer } from "pixi.js";
 import { cellKey, cellsOf, charsOf, lineBounds, MAX_LEN, step, type Orientation } from "../../shared/rules";

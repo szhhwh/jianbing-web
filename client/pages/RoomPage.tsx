@@ -1,4 +1,4 @@
-import { flushSync } from "preact/compat";
+import { flushSync, lazy, Suspense } from "preact/compat";
 import { useEffect, useLayoutEffect, useReducer, useRef, useState } from "preact/hooks";
 import type { Line, RoomBoards } from "../../shared/protocol";
 import { t, zhCN } from "../../shared/i18n";
@@ -18,10 +18,11 @@ import { Icon } from "../ui/Icon";
 import { haptic } from "../ui/motion";
 import { Sheet } from "../ui/Sheet";
 import { toast } from "../ui/Toast";
-import { BoardExportSheet } from "./BoardExportSheet";
-import { BoardStatsPage } from "./BoardStatsPage";
-import { RoomSettingsSheet } from "./RoomSettings";
-import { RoomBoardsSheet } from "./RoomBoardsSheet";
+// 统计、导出、设置与盘面管理只在房间内按需打开，各自成块，不进房间页首屏。
+const BoardStatsPage = lazy(() => import("./BoardStatsPage").then(({ BoardStatsPage }) => ({ default: BoardStatsPage })));
+const BoardExportSheet = lazy(() => import("./BoardExportSheet").then(({ BoardExportSheet }) => ({ default: BoardExportSheet })));
+const RoomSettingsSheet = lazy(() => import("./RoomSettings").then(({ RoomSettingsSheet }) => ({ default: RoomSettingsSheet })));
+const RoomBoardsSheet = lazy(() => import("./RoomBoardsSheet").then(({ RoomBoardsSheet }) => ({ default: RoomBoardsSheet })));
 
 type Phase =
   | { k: "loading" }
@@ -821,18 +822,28 @@ function RoomView(props: {
   return (
     <>
       {roomView}
-      {statsOpen && <BoardStatsPage store={store} session={session} boardRef={boardRef} />}
-      {settings && <RoomSettingsSheet store={session} />}
+      {statsOpen && (
+        <Suspense fallback={null}>
+          <BoardStatsPage store={store} session={session} boardRef={boardRef} />
+        </Suspense>
+      )}
+      {settings && (
+        <Suspense fallback={null}>
+          <RoomSettingsSheet store={session} />
+        </Suspense>
+      )}
       {props.online && boardsOpen && (
-        <RoomBoardsSheet
-          roomId={store.roomId}
-          state={props.online.boardState}
-          owner={session.me?.role === "owner"}
-          activeLineCount={session.lines.size}
-          activeEditedAt={session.lastBoardEditAt}
-          previewId={preview?.boardId}
-          loadingPreview={loadingPreview}
-        />
+        <Suspense fallback={null}>
+          <RoomBoardsSheet
+            roomId={store.roomId}
+            state={props.online.boardState}
+            owner={session.me?.role === "owner"}
+            activeLineCount={session.lines.size}
+            activeEditedAt={session.lastBoardEditAt}
+            previewId={preview?.boardId}
+            loadingPreview={loadingPreview}
+          />
+        </Suspense>
       )}
       {moreOpen && status === "open" && (
         <Sheet title={t("room.more")} onClose={closePanel}>
@@ -860,7 +871,9 @@ function RoomView(props: {
         </Sheet>
       )}
       {visibleExport && (
-        <BoardExportSheet snapshot={visibleExport} onClose={closePanel} />
+        <Suspense fallback={null}>
+          <BoardExportSheet snapshot={visibleExport} onClose={closePanel} />
+        </Suspense>
       )}
       {!visibleExport && (connecting || storageFailed) && (
         <div class="connection-screen">
