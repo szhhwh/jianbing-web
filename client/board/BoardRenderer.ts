@@ -245,7 +245,7 @@ export class BoardRenderer {
     this.gesture = gesture;
     const zooming = gesture || now < this.zoomQuietAt;
     const boundary = GLYPH_SIZE + (zooming ? (this.overview ? LOD_MARGIN : -LOD_MARGIN) : 0);
-    const overview = s < boundary;
+    const overview = !view.locatedId && s < boundary;
     this.overview = overview;
     this.lastZoom = z;
     // Zoom only changes camera transforms. Commit the intended backing resolution once it stops.
@@ -265,8 +265,8 @@ export class BoardRenderer {
     };
     const prog = this.lineProgress(now, bounds);
     this.ghosts = this.ghosts.filter((g) => now - g.start < DUR.ghost);
-    const pending = store.pending;
-    const selectedId = store.selected?.lineId;
+    const pending = view.locatedId ? null : store.pending;
+    const selectedId = view.locatedId ?? store.selected?.lineId;
     const source = pending?.sourceId;
     const special = new Set(prog.keys());
     if (selectedId) special.add(selectedId);
@@ -564,13 +564,13 @@ export class BoardRenderer {
     }
 
     // ---- 选中格标记（以此字接句的位置） ----
-    if (store.selected && !pending) {
+    if (store.selected && !pending && !view.locatedId) {
       const p = view.toScreen((store.selected.x + 0.5) * CELL, (store.selected.y + 0.5) * CELL);
       over.g().circle(p.x, p.y + s * 0.42, Math.max(2, s * 0.05)).fill(accent(0.9));
     }
 
     // ---- 他人正在拖动的影子块 ----
-    if (this.drawPresences(dt, frame)) animating = true;
+    if (!view.locatedId && this.drawPresences(dt, frame)) animating = true;
 
     // ---- 待定块（活字） ----
     if (pending) {

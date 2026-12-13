@@ -7,6 +7,7 @@ export type Geom = Pick<Line, "text" | "o" | "x" | "y"> & { o: Orientation };
 export type Rect = { left: number; top: number; right: number; bottom: number };
 
 export interface BoardView {
+  readonly locatedId?: string;
   readonly cam: Point & { z: number };
   readonly zoomFocus: Point | null;
   readonly w: number;

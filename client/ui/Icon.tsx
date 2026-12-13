@@ -3,6 +3,9 @@
 import type { JSX } from "preact";
 
 const ICONS = {
+  chart: () => <path d="M4 20h16M6 16V9m6 7V4m6 12v-5" />,
+  search: () => <><circle cx="10" cy="10" r="6.7" /><path d="m15 15 6 6" /></>,
+  pin: () => <><path d="M20 10c0 5-8 12-8 12S4 15 4 10a8 8 0 1 1 16 0Z" /><circle cx="12" cy="10" r="2.7" /></>,
   back: () => <path d="M19 12H5m6-6-6 6 6 6" />,
   undo: () => <path d="M9 14 4 9l5-5M4 9h10.5a5.5 5.5 0 0 1 0 11H11" />,
   redo: () => <path d="m15 14 5-5-5-5m5 5H9.5a5.5 5.5 0 0 0 0 11H13" />,

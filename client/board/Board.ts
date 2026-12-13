@@ -33,6 +33,8 @@ type Geom = { text: string; o: Orientation; x: number; y: number };
 
 export class Board {
   cam: Cam = { x: CELL / 2, y: CELL / 2, z: 1 };
+  locatedId?: string;
+  private previousCam?: Cam;
   w = 0;
   h = 0;
   zoomFocus: { x: number; y: number } | null = null;
@@ -149,7 +151,7 @@ export class Board {
   private saveCam() {
     if (this.store.boardDeleted || !this.store.synced) return;
     try {
-      localStorage.setItem(this.camKey, JSON.stringify(this.cam));
+      localStorage.setItem(this.camKey, JSON.stringify(this.previousCam ?? this.cam));
     } catch {
       // ignore
     }
@@ -158,6 +160,31 @@ export class Board {
   private stopCamMotion() {
     this.camAnim = null;
     this.fling = null;
+  }
+
+  locateLine(line: Line, area: DOMRect) {
+    this.stopCamMotion();
+    this.zoomFocus = null;
+    this.previousCam ??= this.cam;
+    this.locatedId = line.id;
+    const bounds = lineBounds(line);
+    const viewport = this.viewport.getBoundingClientRect();
+    const zoom = Math.min(1, Math.max(1, area.width - 32) / ((bounds.x1 - bounds.x0 + 1) * CELL),
+      Math.max(1, area.height - 24) / ((bounds.y1 - bounds.y0 + 1) * CELL));
+    this.cam = {
+      x: (bounds.x0 + bounds.x1 + 1) * CELL / 2,
+      y: (bounds.y0 + bounds.y1 + 1) * CELL / 2 + (viewport.top + viewport.height / 2 - area.top - area.height / 2) / zoom,
+      z: zoom,
+    };
+    this.requestRender();
+  }
+
+  clearLocation() {
+    if (!this.previousCam) return;
+    this.cam = this.previousCam;
+    this.previousCam = undefined;
+    this.locatedId = undefined;
+    this.requestRender();
   }
 
   animateCam(to: Cam, dur = CAMERA_ANIMATION_MS, zoomFocus: { x: number; y: number } | null = null) {
@@ -230,6 +257,7 @@ export class Board {
   }
 
   fitAll(immediate = false) {
+    if (this.locatedId) return;
     const { lines, size } = this.store;
     const usableH = Math.max(100, this.h - this.insets.top - this.insets.bottom);
     let to: Cam;
@@ -273,6 +301,7 @@ export class Board {
   }
 
   ensurePendingVisible(actionBarSpace = 0) {
+    if (this.locatedId) return;
     const r = this.pendingRect();
     if (!r) return;
     const pad = this.store.size ? 16 : 32;

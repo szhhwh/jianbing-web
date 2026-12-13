@@ -10,6 +10,8 @@ type Route =
   | { kind: "unknown" };
 
 type Panel =
+  | { kind: "board-stats"; boardId: string }
+  | { kind: "board-locate"; lineId: string; fromCatalog: boolean }
   | { kind: "board-preview"; id: string; activeBoardId: string }
   | { kind: "board-action"; id: string; action: "settings" | "delete" }
   | { kind: "account" | "account-username" | "account-password" | "account-recovery" | "new-room" | "new-local-board"

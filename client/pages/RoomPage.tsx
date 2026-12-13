@@ -19,6 +19,7 @@ import { haptic } from "../ui/motion";
 import { Sheet } from "../ui/Sheet";
 import { toast } from "../ui/Toast";
 import { BoardExportSheet } from "./BoardExportSheet";
+import { BoardStatsPage } from "./BoardStatsPage";
 import { RoomSettingsSheet } from "./RoomSettings";
 import { RoomBoardsSheet } from "./RoomBoardsSheet";
 
@@ -177,6 +178,14 @@ function RoomView(props: {
   const [orient, setOrient] = useState<Orientation>("h");
   const [inputErr, setInputErr] = useState("");
   const moreOpen = panel?.kind === "room-more";
+  const statsPanel = panels.find(item => item.kind === "board-stats");
+  const statsOpen = session.status !== "ended" && statsPanel?.boardId === store.boardId && store.synced;
+  const statsOpenRef = useRef(statsOpen);
+  statsOpenRef.current = statsOpen;
+  const locating = statsOpen && panel?.kind === "board-locate";
+  useEffect(() => {
+    if (statsPanel && !loadingPreview && statsPanel.boardId !== store.boardId) closePanels();
+  }, [statsPanel, loadingPreview, store.boardId]);
   const exportSnapshot = useRef<BoardExportSnapshot | null>(null);
   const [suggestOn, setSuggestOn] = useSuggestPref();
   const [hideSuggestFor, setHideSuggestFor] = useState("");
@@ -220,7 +229,7 @@ function RoomView(props: {
     };
   }, [session]);
 
-  useEffect(() => {
+  useLayoutEffect(() => {
     const roomElement = roomRef.current!;
     const composer = composerRef.current!;
     const topBar = topRef.current!;
@@ -231,6 +240,7 @@ function RoomView(props: {
     boardRef.current = board;
     let occlusion: ViewportOcclusion = { top: 0, bottom: 0 };
     const keepPendingVisible = () => {
+      if (statsOpenRef.current) return;
       const height = barRef.current?.offsetHeight ?? 0;
       board.ensurePendingVisible(height ? height + BAR_GAP : 0);
     };
@@ -476,7 +486,8 @@ function RoomView(props: {
   );
 
   const roomView = (
-    <div class="room" ref={roomRef} inert={connecting || storageFailed || (status === "open" && moreOpen) || !!visibleExport || !!settings || boardsOpen}>
+    <div class={locating ? "room locating" : "room"} ref={roomRef}
+      inert={connecting || storageFailed || (status === "open" && moreOpen) || statsOpen || !!visibleExport || !!settings || boardsOpen}>
       <div ref={boardViewportRef} class="board-surface" />
 
       <div class={store.guest ? "topbar" : "topbar online-topbar"} ref={topRef}>
@@ -811,6 +822,7 @@ function RoomView(props: {
   return (
     <>
       {roomView}
+      {statsOpen && <BoardStatsPage store={store} session={session} boardRef={boardRef} />}
       {settings && <RoomSettingsSheet store={session} />}
       {props.online && boardsOpen && (
         <RoomBoardsSheet
@@ -825,7 +837,12 @@ function RoomView(props: {
       )}
       {moreOpen && status === "open" && (
         <Sheet title={t("room.more")} onClose={closePanel}>
-          <button class="btn block" disabled={!canExport} onClick={() => {
+          <button class="btn block" disabled={loadingPreview || !store.synced}
+            onClick={() => replacePanel({ kind: "board-stats", boardId: store.boardId })}>
+            <Icon name="chart" size="sm" />
+            {t("stats.title")}
+          </button>
+          <button class="btn block room-more-item" disabled={!canExport} onClick={() => {
             if (!canExport || !exportTitle) return;
             replacePanel({ kind: "board-export" });
           }}>
@@ -834,7 +851,7 @@ function RoomView(props: {
           </button>
           {!canExport && <p class="hint">{t("room.exportEmptyHint")}</p>}
           {!store.guest && room && (
-            <button class="btn block room-more-settings" onClick={() => {
+            <button class="btn block room-more-item" onClick={() => {
               replacePanel({ kind: "room-settings" });
             }}>
               <Icon name="settings" size="sm" />

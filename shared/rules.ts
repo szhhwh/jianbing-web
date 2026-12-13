@@ -63,6 +63,10 @@ export const cellKey = (x: number, y: number) => `${x},${y}`;
 const PUNCT_OR_SPACE = /[\s\p{P}　]/gu;
 const HAN = /^\p{Script=Han}$/u;
 
+export function stripPoemText(input: string) {
+  return input.normalize("NFC").replace(PUNCT_OR_SPACE, "");
+}
+
 export type NormalizeResult =
   | { ok: true; text: string; chars: string[] }
   | { ok: false; error: string };
@@ -70,7 +74,7 @@ export type NormalizeResult =
 /** 规范化一句输入：NFC、去空白与标点、只允许汉字、按码点计长度。 */
 export function normalizeText(input: string): NormalizeResult {
   if (typeof input !== "string") return { ok: false, error: t("rules.invalidInput") };
-  const stripped = input.normalize("NFC").replace(PUNCT_OR_SPACE, "");
+  const stripped = stripPoemText(input);
   const chars = Array.from(stripped);
   if (chars.length === 0) return { ok: false, error: t("rules.emptyPoem") };
   if (!chars.every((c) => HAN.test(c))) return { ok: false, error: t("rules.hanOnly") };
