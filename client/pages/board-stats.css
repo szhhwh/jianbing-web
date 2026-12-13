@@ -50,6 +50,7 @@
 .stats-catalog,
 .stats-results {
   min-width: 0;
+  overflow-x: clip;
   overflow-y: auto;
   overscroll-behavior: contain;
   scrollbar-width: thin;
@@ -117,7 +118,7 @@
 }
 .stats-title .btn-text,
 .stats-meta .btn-text {
-  margin-right: -8px;
+  padding-right: 0;
   color: var(--accent);
   font-size: inherit;
 }
