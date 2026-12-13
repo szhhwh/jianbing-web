@@ -29,6 +29,14 @@ const waitCount = (session, count) => waitFor(
   session,
   `document.querySelector(".room-title .s")?.textContent.replace(/\\s+/g, "").includes("·${count}句")`,
 );
+// 用真实坐标点元素的上/下边缘：点中心会漏掉边缘的误触区域。
+const tapEdge = async (session, selector, edge) => {
+  const { data: box } = JSON.parse(await browser(session, "--json", "get", "box", selector));
+  const y = edge === "bottom" ? box.y + box.height - 2 : box.y + 2;
+  await browser(session, "mouse", "move", String(Math.round(box.x + box.width / 2)), String(Math.round(y)));
+  await browser(session, "mouse", "down");
+  await browser(session, "mouse", "up");
+};
 const closeSheet = async (session) => {
   await click(session, "关闭");
   await waitFor(session, "!document.querySelector('.backdrop')");
@@ -233,7 +241,12 @@ async function onlineExport(owner, member) {
   await fixtureApi(owner, `${room}/boards/${next.id}/activate`, undefined, "POST");
   await waitCount(owner, 0);
   await waitCount(member, 0);
-  await browser(member, "click", ".room-title");
+  // 顶栏里只有诗盘胶囊会打开房间诗盘列表：点房间名和状态文字的上下边缘都不会。
+  for (const [selector, edge] of [[".room-title .t", "bottom"], [".room-stats", "top"], [".room-stats", "bottom"]]) {
+    await tapEdge(member, selector, edge);
+    assert.equal(await browser(member, "get", "count", ".backdrop"), "0", `Tapping ${selector} ${edge} edge opened the boards sheet`);
+  }
+  await browser(member, "click", ".board-switch");
   await click(member, "查看江月小集");
   await waitFor(member, 'document.querySelector(".preview-bar")');
   assert.equal(await browser(member, "get", "text", ".room-title .bump"), "6");
@@ -242,35 +255,35 @@ async function onlineExport(owner, member) {
   await openExport(member);
   assert.equal(await browser(member, "get", "value", "#board-export-title"), "江月小集");
   await closeSheet(member);
-  await browser(member, "click", ".room-title");
+  await browser(member, "click", ".board-switch");
   await waitFor(member, 'document.querySelector(".sheet .room-card")');
   assert.equal(await browser(member, "get", "text", ".board-name"), "江月小集");
   await closeSheet(member);
   assert.equal(await browser(member, "get", "text", ".board-name"), "江月小集");
   assert.equal(await browser(member, "get", "count", ".preview-bar"), "1");
-  await browser(member, "click", ".room-title");
+  await browser(member, "click", ".board-switch");
   await click(member, "查看秋思");
   await waitFor(member, 'document.querySelector(".board-name")?.textContent === "秋思" && !document.querySelector(".sheet")');
   assert.equal(await browser(member, "get", "count", ".preview-bar"), "1");
   assert.equal((await fixtureApi(member, room)).boardState.activeBoardId, next.id);
   assert.equal(await browser(owner, "get", "text", ".board-name"), "新盘");
-  await browser(member, "click", ".room-title");
+  await browser(member, "click", ".board-switch");
   await waitFor(member, 'document.querySelector(".sheet .room-card")');
   await browser(member, "back");
   await waitFor(member, '!document.querySelector(".sheet")');
   assert.equal(await browser(member, "get", "text", ".board-name"), "秋思");
-  await browser(member, "click", ".room-title");
+  await browser(member, "click", ".board-switch");
   await browser(member, "click", '.sheet button[aria-label="返回当前诗盘"]');
   await waitFor(member, 'document.querySelector("button.composer-pill") && !document.querySelector(".sheet")');
   assert.equal(await browser(member, "get", "text", ".board-name"), "新盘");
-  await browser(member, "click", ".room-title");
+  await browser(member, "click", ".board-switch");
   await click(member, "查看江月小集");
   await waitFor(member, 'document.querySelector(".preview-bar")');
   await click(member, "返回当前诗盘");
   await waitCount(member, 0);
   await waitFor(member, 'document.querySelector("button.composer-pill")');
   const backFromPreview = async () => {
-    await browser(member, "click", ".room-title");
+    await browser(member, "click", ".board-switch");
     await click(member, "查看秋思");
     await waitFor(member, 'document.querySelector(".preview-bar")');
     await click(member, "返回");

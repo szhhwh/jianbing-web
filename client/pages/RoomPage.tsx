@@ -481,33 +481,53 @@ function RoomView(props: {
             </div>
           </div>
         ) : (
-          <button class="room-title" onClick={() => {
-            if (composerOpen) replacePanel({ kind: "room-boards" });
-            else openPanel({ kind: "room-boards" });
-          }} aria-haspopup="dialog">
+          <div class="room-title">
             <div class="t">{room?.name ?? "　"}</div>
             <div class="s">
-              <span class="board-name">{boardName}</span>
-              <Icon name="chevronDown" size="xs" class="board-name-caret" />
-              {status === "open" ? (
-                <>
-                  {!preview && <>
-                    <span key={`on-${onlineCount}`} class="bump">
-                      {onlineCount}
+              <button
+                class="board-switch"
+                aria-haspopup="dialog"
+                aria-label={boardName ? t("room.switchBoardAria", { name: boardName }) : t("boards.roomBoardsTitle")}
+                onClick={() => {
+                  if (composerOpen) replacePanel({ kind: "room-boards" });
+                  else openPanel({ kind: "room-boards" });
+                }}
+              >
+                <span class="board-name">{boardName}</span>
+                <Icon name="chevronDown" size="xs" class="board-name-caret" />
+              </button>
+              <span class="room-stats">
+                {status === "open" ? (
+                  <>
+                    {!preview && <>
+                      <span class="stat">
+                        {t("room.onlineLabel")}
+                        <span key={`on-${onlineCount}`} class="bump">
+                          {onlineCount}
+                        </span>
+                        {t("room.onlineMembersSuffix")}
+                      </span>
+                      <span class="stat-sep">·</span>
+                    </>}
+                    <span class="stat">
+                      <span key={`n-${store.lines.size}`} class="bump">
+                        {store.lines.size}
+                      </span>
+                      {t("room.onlineLinesSuffix")}
                     </span>
-                    {t("room.onlineMembersSuffix")}
-                  </>}
-                  <span key={`n-${store.lines.size}`} class="bump">
-                    {store.lines.size}
+                  </>
+                ) : (
+                  <span class="stat">{t("room.connectingStatus")}</span>
+                )}
+                {room?.locked && !preview && (
+                  <span class="stat stat-lock">
+                    <Icon name="lock" size="xs" />
+                    {t("room.lockedBadge")}
                   </span>
-                  {t("room.onlineLinesSuffix")}
-                </>
-              ) : (
-                t("room.connectingStatus")
-              )}
-              {room?.locked && !preview ? t("room.lockedBadge") : ""}
+                )}
+              </span>
             </div>
-          </button>
+          </div>
         )}
         <button
           class="icon-btn spin-ccw"
