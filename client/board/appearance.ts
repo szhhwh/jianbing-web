@@ -7,3 +7,7 @@ export function hashHue(value: string) {
   }
   return hash % 360;
 }
+
+export function playerColor(userId: string) {
+  return `hsl(${hashHue(userId)}, 45%, 38%)`;
+}

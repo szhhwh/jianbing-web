@@ -4,7 +4,7 @@ import type { PoemSuggestion } from "../../shared/protocol";
 import { t } from "../../shared/i18n";
 import { api, errMsg } from "../api";
 import { Icon } from "../ui/Icon";
-import { haptic } from "../ui/motion";
+import { haptic, stagger } from "../ui/motion";
 import { suggestGuestPoems } from "./guest-poems";
 
 const HAN = /^\p{Script=Han}$/u;
@@ -123,16 +123,16 @@ export function PoemSuggest(props: {
           <button
             type="button"
             role="option"
-            class="suggest-item"
+            class="poem-row row-enter suggest-item"
             key={`${key}:${it.text}`}
-            style={{ animationDelay: `${Math.min(i, 8) * 22}ms` }}
+            style={stagger(i)}
             onPointerDown={(e) => e.preventDefault()}
             onClick={() => {
               haptic("light");
               props.onPick(it.text);
             }}
           >
-            <span class="suggest-text">
+            <span class="poem-text suggest-text">
               {Array.from(it.text).map((c, j) => (mark.has(c) ? <b key={j}>{c}</b> : c))}
             </span>
             <span class="suggest-src">

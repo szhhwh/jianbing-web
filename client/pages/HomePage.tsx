@@ -10,6 +10,7 @@ import { BoardSizeField, readBoardSize } from "../ui/BoardSizeField";
 import { DeduplicateField } from "../ui/BoardSettingsForm";
 import { openPage, openPanel, routes, showHome, useRoute } from "../router";
 import { Icon } from "../ui/Icon";
+import { stagger } from "../ui/motion";
 import { Tabs } from "../ui/Tabs";
 import { Sheet } from "../ui/Sheet";
 import { toast } from "../ui/Toast";
@@ -63,7 +64,7 @@ export function HomePage(props: {
         )}
       </div>
       <Tabs
-        class="play-modes"
+        class="tabs-leading"
         kind="page"
         label={t("home.playModesAria")}
         active={local ? "local" : "online"}
@@ -217,7 +218,7 @@ function RoomsPanel(props: { active: boolean; connection: ConnectionStatus; conn
         )}
         {ready && items.map((r, i) =>
           tab === "deleted" ? (
-            <div class="room-card" key={r.id} style={{ animationDelay: `${Math.min(i, 10) * 40}ms` }}>
+            <div class="room-card" key={r.id} style={stagger(i, "card")}>
               <div class="seal" style={{ background: "#9b8f82" }}>
                 {firstChar(r.name)}
               </div>
@@ -235,7 +236,7 @@ function RoomsPanel(props: { active: boolean; connection: ConnectionStatus; conn
             <button
               class="room-card"
               key={r.id}
-              style={{ animationDelay: `${Math.min(i, 10) * 40}ms` }}
+              style={stagger(i, "card")}
               onClick={() => openPage(routes.room(r.id))}
             >
               <div class="seal">{firstChar(r.name)}</div>

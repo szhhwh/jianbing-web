@@ -5,7 +5,7 @@ import { t } from "../../shared/i18n";
 import type { Line } from "../../shared/protocol";
 import type { LineEvent, Pending, RoomStore } from "../room/store";
 import { clamp01, ease, haptic } from "../ui/motion";
-import { hashHue } from "./appearance";
+import { hashHue, playerColor } from "./appearance";
 import { BoardTiles, intersects, type Bounds, type IndexedLine, type Tile, type TileCell } from "./BoardTiles";
 import { BoardChunks } from "./BoardChunks";
 import { drawBoardGrid } from "./BoardGrid";
@@ -96,7 +96,7 @@ export class BoardRenderer {
   // 动效
   private anims = new Map<string, LineAnim>();
   private ghosts: Array<{ line: Line; start: number }> = [];
-  private ripples: Array<{ g: Geom; start: number }> = [];
+  private ripples: Array<{ g: Geom; start: number; location?: string }> = [];
   private cellRipples: Array<{ x: number; y: number; start: number }> = [];
   private labels: Array<{ text: string; g: Geom; start: number; color: string }> = [];
   private pv: {
@@ -194,6 +194,10 @@ export class BoardRenderer {
     this.cellRipples = [];
     this.labels = [];
     return true;
+  }
+
+  locate(line: Line) {
+    if (DUR.ripple) this.ripples.push({ g: line, start: performance.now(), location: line.id });
   }
 
   onLineEvent({ prev, next, settle, by }: LineEvent) {
@@ -541,7 +545,8 @@ export class BoardRenderer {
     const { s, z } = frame;
     let animating = false;
     // ---- 落定涟漪 ----
-    this.ripples = this.ripples.filter((r) => now - r.start < DUR.ripple);
+    this.ripples = this.ripples.filter(ripple =>
+      now - ripple.start < DUR.ripple && (!ripple.location || ripple.location === view.locatedId));
     for (const r of this.ripples) {
       animating = true;
       const t = (now - r.start) / DUR.ripple;
@@ -634,7 +639,7 @@ export class BoardRenderer {
         vis.y += (ty - vis.y) * k;
         if (Math.abs(tx - vis.x) + Math.abs(ty - vis.y) > 0.5) animating = true;
       }
-      const color = `hsl(${hashHue(userId)}, 45%, 38%)`;
+      const color = playerColor(userId);
       const [dx, dy] = step(d.o);
       const g = over.g();
       if (this.capsuleWorld(g, vis.x, vis.y, vis.chars.length, d.o, 2 * z, [5, 4])) {

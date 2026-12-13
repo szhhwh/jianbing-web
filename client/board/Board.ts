@@ -2,10 +2,10 @@
 import { cellsOf, lineBounds, type Orientation } from "../../shared/rules";
 import type { Line } from "../../shared/protocol";
 import type { RoomStore } from "../room/store";
-import { clamp01, ease, reducedMotion } from "../ui/motion";
+import { clamp01, ease } from "../ui/motion";
 import { BoardRenderer } from "./BoardRenderer";
 import { fixedBoardZoom } from "./layout";
-import { CELL, lerp } from "./style";
+import { CELL, lerp, M } from "./style";
 
 export { CELL } from "./style";
 
@@ -13,7 +13,6 @@ const MOVE_TOL = 9;
 const MAX_TAP_MS = 450;
 const MIN_Z = 0.2;
 const MAX_Z = 3;
-const M = reducedMotion ? 0 : 1;
 const CAMERA_ANIMATION_MS = 420 * M;
 
 export interface CellInfo {
@@ -166,6 +165,7 @@ export class Board {
     this.stopCamMotion();
     this.zoomFocus = null;
     this.previousCam ??= this.cam;
+    if (this.locatedId !== line.id) this.renderer.locate(line);
     this.locatedId = line.id;
     const bounds = lineBounds(line);
     const viewport = this.viewport.getBoundingClientRect();

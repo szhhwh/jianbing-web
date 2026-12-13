@@ -8,6 +8,10 @@
   --line: #ddd2bf;
   --accent: #b5412c;
   --accent-2: #93321f;
+  --accent-soft: rgba(181, 65, 44, 0.12);
+  --accent-line: rgba(181, 65, 44, 0.32);
+  --ease-enter: cubic-bezier(0.2, 0.9, 0.3, 1);
+  --ease-slide: cubic-bezier(0.3, 1.4, 0.5, 1);
   --ok: #3f7d58;
   --danger: #c0392b;
   --radius: 14px;
@@ -191,7 +195,7 @@ a {
 }
 .input:focus {
   border-color: var(--accent);
-  box-shadow: 0 0 0 3px rgba(181, 65, 44, 0.12);
+  box-shadow: 0 0 0 3px var(--accent-soft);
 }
 .input[aria-invalid="true"] {
   border-color: var(--danger);
@@ -439,10 +443,10 @@ a {
   background: var(--card);
   box-shadow: 0 1px 4px rgba(0, 0, 0, 0.08);
   transition:
-    transform 0.28s cubic-bezier(0.3, 1.4, 0.5, 1),
-    width 0.28s cubic-bezier(0.3, 1.4, 0.5, 1);
+    transform 0.28s var(--ease-slide),
+    width 0.28s var(--ease-slide);
 }
-.play-modes {
+.tabs-leading {
   margin: 0 0 16px;
 }
 .room-add-board {
@@ -494,7 +498,7 @@ a {
 .room-card:active {
   background: #fbf6ec;
 }
-.room-card .seal {
+.seal {
   flex: none;
   width: 44px;
   height: 44px;
@@ -572,15 +576,18 @@ a {
 
 /* ---------------- 弹层 ---------------- */
 
-.backdrop {
+.backdrop,
+.panel {
   position: fixed;
   inset: 0;
-  background: rgba(30, 20, 10, 0.35);
   z-index: 50;
+  padding-block: var(--viewport-occluded-top, 0px) var(--viewport-occluded-bottom, 0px);
+}
+.backdrop {
+  background: rgba(30, 20, 10, 0.35);
   display: flex;
   align-items: flex-end;
   justify-content: center;
-  padding-block: var(--viewport-occluded-top, 0px) var(--viewport-occluded-bottom, 0px);
 }
 .backdrop.entering {
   animation: fade 0.15s ease;
@@ -631,7 +638,8 @@ a {
   margin: -10px -10px 0 0;
   color: var(--ink-2);
 }
-.backdrop.closing {
+.backdrop.closing,
+.panel.closing {
   animation: fade-out 0.2s ease forwards;
 }
 .backdrop.closing .sheet {
@@ -1221,8 +1229,9 @@ a {
   background: var(--paper-2);
   color: var(--ink-2);
 }
-.badge.owner {
-  background: rgba(181, 65, 44, 0.12);
+.badge.owner,
+.badge.accent {
+  background: var(--accent-soft);
   color: var(--accent-2);
 }
 .switch-row {
@@ -1406,8 +1415,9 @@ a {
 
 /* ================= 动效 ================= */
 
-.page {
-  animation: page-in 0.36s cubic-bezier(0.2, 0.9, 0.3, 1);
+.page,
+.page-enter {
+  animation: page-in 0.36s var(--ease-enter);
 }
 @keyframes page-in {
   from {
@@ -1415,14 +1425,19 @@ a {
     transform: translateY(10px);
   }
 }
-.room-card {
-  animation: card-in 0.4s cubic-bezier(0.2, 0.9, 0.3, 1) backwards;
+.room-card,
+.card-enter {
+  animation: card-in 0.4s var(--ease-enter) backwards;
+}
+.room-card,
+.pressable {
   transition:
     transform 0.15s ease,
     background 0.15s ease,
     box-shadow 0.2s ease;
 }
-.room-card:active {
+.room-card:active,
+.pressable:active {
   transform: scale(0.98);
 }
 @keyframes card-in {
@@ -1431,18 +1446,25 @@ a {
     transform: translateY(12px);
   }
 }
-.room-card .seal {
+.seal {
   transition: transform 0.25s cubic-bezier(0.3, 1.6, 0.5, 1);
 }
-.room-card:active .seal {
+.room-card:active .seal,
+.pressable:active .seal {
   transform: rotate(-8deg) scale(0.94);
 }
-.btn {
+.btn,
+.btn-text {
   transition:
     transform 0.12s ease,
     background 0.15s ease,
+    border-color 0.15s ease,
+    color 0.15s ease,
     opacity 0.15s ease,
     box-shadow 0.15s ease;
+}
+.btn-text:active {
+  transform: scale(0.97);
 }
 .btn.primary:not(:disabled) {
   box-shadow: 0 3px 10px rgba(181, 65, 44, 0.25);
@@ -1531,7 +1553,7 @@ a {
 }
 @keyframes bump {
   from {
-    transform: scale(1.5);
+    transform: scale(var(--bump-scale, 1.5));
     color: var(--accent);
   }
 }
@@ -1610,7 +1632,7 @@ a {
   border-radius: 8px;
   background: var(--card);
   box-shadow: 0 1px 4px rgba(0, 0, 0, 0.12);
-  transition: transform 0.28s cubic-bezier(0.3, 1.4, 0.5, 1);
+  transition: transform 0.28s var(--ease-slide);
 }
 .seg-thumb.v {
   transform: translateX(40px);
@@ -1655,8 +1677,11 @@ a {
   border-radius: 16px;
   box-shadow: 0 8px 26px rgba(30, 18, 8, 0.28);
   color: #fff;
-  animation: bar-pop 0.34s cubic-bezier(0.2, 1.4, 0.4, 1);
   transform-origin: 50% 0%;
+}
+.bar-inner,
+.bar-enter {
+  animation: bar-pop 0.34s cubic-bezier(0.2, 1.4, 0.4, 1);
 }
 @keyframes bar-pop {
   from {
@@ -1905,10 +1930,11 @@ a {
 .sg-toggle:active {
   transform: scale(0.92);
 }
-.sg-toggle[aria-pressed="true"] {
+.sg-toggle[aria-pressed="true"],
+.btn[aria-pressed="true"] {
   color: var(--accent);
   background: rgba(181, 65, 44, 0.08);
-  border-color: rgba(181, 65, 44, 0.32);
+  border-color: var(--accent-line);
 }
 .sg-bulb {
   width: calc(var(--icon-md) + 4px);
@@ -1953,7 +1979,7 @@ a {
 .suggest.loading .suggest-list {
   opacity: 0.72;
 }
-.suggest-item {
+.poem-row {
   display: flex;
   align-items: baseline;
   gap: 10px;
@@ -1964,34 +1990,40 @@ a {
   background: transparent;
   text-align: left;
   color: var(--ink);
-  animation: sg-in 0.24s cubic-bezier(0.2, 1, 0.3, 1) both;
   transition: background 0.15s ease;
 }
-.suggest-item:last-child {
+.row-enter {
+  animation: row-in 0.24s cubic-bezier(0.2, 1, 0.3, 1) backwards;
+}
+.poem-row:last-child {
   border-bottom: 0;
 }
-.suggest-item:active {
+.poem-row:active {
   background: rgba(181, 65, 44, 0.1);
 }
-@keyframes sg-in {
+@keyframes row-in {
   from {
     opacity: 0;
     transform: translateY(6px);
   }
 }
-.suggest-text {
-  flex: 1 1 auto;
-  min-width: 0;
+.poem-text {
   font-family: var(--kai);
   font-size: 18px;
   letter-spacing: 0.04em;
+}
+.suggest-text {
+  flex: 1 1 auto;
+  min-width: 0;
   white-space: nowrap;
   overflow: hidden;
   text-overflow: ellipsis;
 }
-.suggest-text b {
+.poem-text b,
+.poem-text mark {
   font-weight: inherit;
   color: var(--accent);
+  background: transparent;
 }
 .suggest-src {
   flex: 0 1 auto;
@@ -2014,7 +2046,9 @@ a {
   *::before,
   *::after {
     animation-duration: 0.001ms !important;
+    animation-delay: 0s !important;
     animation-iteration-count: 1 !important;
     transition-duration: 0.001ms !important;
+    transition-delay: 0s !important;
   }
 }

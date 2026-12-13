@@ -1,6 +1,6 @@
 import type { ComponentChildren } from "preact";
-import { useEffect, useLayoutEffect, useRef, useState } from "preact/hooks";
-import { trackViewportOcclusion } from "../room/viewport";
+import { useState } from "preact/hooks";
+import { usePanel } from "./usePanel";
 import { t } from "../../shared/i18n";
 import { Icon } from "./Icon";
 
@@ -16,37 +16,14 @@ export function Sheet(props: {
   children: ComponentChildren;
 }) {
   const [animateEntry] = useState(props.animateEntry ?? true);
-  const [finishClose, setFinishClose] = useState<() => void>();
-  const backdropRef = useRef<HTMLDivElement>(null);
-  const sheetRef = useRef<HTMLDivElement>(null);
-  useEffect(() => {
-    const backdrop = backdropRef.current!;
-    return trackViewportOcclusion(backdrop, backdrop);
-  }, []);
-  useLayoutEffect(() => {
-    if (!finishClose) return;
-    const animations = [
-      ...(backdropRef.current?.getAnimations?.() ?? []),
-      ...(sheetRef.current?.getAnimations?.() ?? []),
-    ];
-    let mounted = true;
-    void Promise.allSettled(animations.map((animation) => animation.finished)).then(() => {
-      if (mounted) finishClose();
-    });
-    return () => { mounted = false; };
-  }, [finishClose]);
-  const close = () => {
-    if (finishClose || props.closeDisabled) return;
-    if (props.animateExit === false) props.onClose();
-    else setFinishClose(() => props.onClose);
-  };
+  const { container, closing, close } = usePanel(props.onClose, props.animateExit);
   return (
     <div
-      ref={backdropRef}
-      class={`backdrop${animateEntry ? " entering" : ""}${finishClose ? " closing" : ""}`}
-      onClick={(e) => e.target === e.currentTarget && close()}
+      ref={container}
+      class={`backdrop${animateEntry ? " entering" : ""}${closing ? " closing" : ""}`}
+      onClick={(e) => !props.closeDisabled && e.target === e.currentTarget && close()}
     >
-      <div ref={sheetRef} class={props.className ? `sheet ${props.className}` : "sheet"} role="dialog" aria-label={props.title} inert={!!finishClose}>
+      <div class={props.className ? `sheet ${props.className}` : "sheet"} role="dialog" aria-label={props.title} inert={closing}>
         <div class="sheet-grip" />
         {props.title && (
           <div class="sheet-title">

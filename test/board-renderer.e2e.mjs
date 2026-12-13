@@ -94,6 +94,59 @@ async function withPoemBoard(check, { device, fixture, size } = {}) {
   }
 }
 
+test("统计沿用页面、诗句和操作条动效，定位返回保留查询，减少动态效果时取消延迟", async () => {
+  await withPoemBoard(async ({ browser, click, evaluate }) => {
+    const openStats = async () => {
+      await click("更多");
+      await browser("wait", "--fn", 'document.querySelector(".sheet")?.getAnimations().length === 0');
+      await click("诗盘统计");
+      await browser("wait", ".stats-page");
+    };
+    await evaluate(() => {
+      window.motionLog = [];
+      document.addEventListener("animationstart", event => {
+        if (event.target.closest(".stats-page, .stats-location")) window.motionLog.push(event.animationName);
+      });
+    });
+    await openStats();
+    await browser("wait", "--fn", 'document.querySelector(".stats-content").getAnimations().length === 0');
+    assert.ok(await evaluate(() => window.motionLog.includes("page-in")));
+    await browser("click", ".stats-letters button:first-child");
+    await browser("wait", "--fn", 'getComputedStyle(document.querySelector(".stats-overview")).visibility === "hidden"');
+    const query = await browser("get", "value", ".stats-search input");
+    assert.ok(query);
+    await browser("click", ".stats-line");
+    await browser("wait", ".stats-locator");
+    await browser("wait", "--fn", 'document.querySelector(".stats-locator").getAnimations().length === 0');
+    assert.ok(await evaluate(() => window.motionLog.includes("bar-pop")));
+    await browser("back");
+    await browser("wait", "--fn", '!document.querySelector(".stats-location")');
+    assert.equal(await browser("get", "value", ".stats-search input"), query);
+    await evaluate(() => {
+      const page = document.querySelector(".stats-page");
+      page.addEventListener("animationstart", event => {
+        if (event.animationName === "fade-out") history.forward();
+      }, { once: true });
+      page.querySelector("header button").click();
+    });
+    await browser("wait", ".stats-locator");
+    await browser("back");
+    await browser("wait", "--fn", '!document.querySelector(".stats-location")');
+    assert.ok(await evaluate(() => !document.querySelector(".stats-page").inert));
+    await browser("click", ".stats-content header button");
+    await browser("wait", "--fn", '!document.querySelector(".stats-page")');
+    assert.ok(await evaluate(() => window.motionLog.includes("fade-out")));
+    await browser("set", "media", "reduced-motion");
+    await openStats();
+    assert.ok(await evaluate(() => matchMedia("(prefers-reduced-motion: reduce)").matches &&
+      [...document.querySelectorAll(".stats-page, .stats-page *")].every(element => {
+        const style = getComputedStyle(element);
+        return [style.animationDelay, style.transitionDelay, style.animationDuration, style.transitionDuration]
+          .every(value => value.split(",").every(time => parseFloat(time) < 0.001));
+      })));
+  });
+});
+
 test("固定盘重载后保留尺寸，整行落子成功，旋转越界无法落子", async () => {
   await withPoemBoard(async ({ browser, click, evaluate }) => {
     assert.match(await browser("get", "text", ".room-title .s"), /7 × 3 格/);

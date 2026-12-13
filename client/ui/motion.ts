@@ -3,6 +3,11 @@
 export const reducedMotion =
   typeof matchMedia !== "undefined" && matchMedia("(prefers-reduced-motion: reduce)").matches;
 
+export function stagger(index: number, kind: "card" | "row" = "row") {
+  const delay = kind === "card" ? Math.min(index, 10) * 40 : Math.min(index, 8) * 22;
+  return { animationDelay: `${delay}ms` };
+}
+
 /** 震动反馈（iOS Safari 不支持时静默忽略） */
 export function haptic(kind: "tick" | "light" | "success" | "error") {
   if (reducedMotion || typeof navigator === "undefined" || !navigator.vibrate) return;
