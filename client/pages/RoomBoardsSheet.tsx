@@ -5,7 +5,7 @@ import { api, errMsg } from "../api";
 import { openPanel, useRoute } from "../router";
 import { BoardDetails } from "../ui/BoardDetails";
 import { BoardManagementActions, BoardManagementSheet } from "../ui/BoardManagementSheet";
-import { BoardNameForm } from "../ui/BoardNameForm";
+import { BoardSettingsForm } from "../ui/BoardSettingsForm";
 import { Icon } from "../ui/Icon";
 import { Sheet } from "../ui/Sheet";
 
@@ -63,7 +63,7 @@ export function RoomBoardsSheet(props: {
         key={managed.id}
         board={managed}
         action={selection.action}
-        onRename={async (name) => { await api(boardPath, { method: "PATCH", body: { name } }); }}
+        onUpdate={async (changes) => { await api(boardPath, { method: "PATCH", body: changes }); }}
         onDelete={async () => { await api(boardPath, { method: "DELETE" }); }}
         afterDelete={afterDelete}
         onClose={closePanel}
@@ -89,8 +89,8 @@ export function RoomBoardsSheet(props: {
       {props.loadingPreview ? (
         <p role="status"><span class="spinner" /> {t("boards.loadingPreview")}</p>
       ) : creating ? (
-        <BoardNameForm
-          onSave={async (name, size) => { await api(path, { body: { name, size } }); }}
+        <BoardSettingsForm
+          onSave={async (settings, size) => { await api(path, { body: { ...settings, size } }); }}
           onClose={closePanel}
         />
       ) : (

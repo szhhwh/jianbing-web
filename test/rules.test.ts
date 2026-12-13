@@ -1,4 +1,6 @@
 import { describe, expect, it } from "vitest";
+import { BoardLines } from "../shared/line-ops";
+import type { Line } from "../shared/protocol";
 import {
   addToGrid,
   buildGrid,
@@ -14,6 +16,34 @@ import {
 } from "../shared/rules";
 
 const L = (id: string, text: string, o: Orientation, x: number, y: number): LineGeom => ({ id, text, o, x, y });
+
+describe("诗盘正文计数", () => {
+  it("快照与增量操作保持一致，改字排除自身，移动保留历史重复", () => {
+    const first: Line = {
+      ...L("first", "床前明月光", "h", 0, 0), authorId: "owner",
+      createdAt: 1, updatedAt: 1, version: 1, deleted: false,
+    };
+    const second = { ...first, id: "second", authorId: "member", y: 1 };
+    const board = new BoardLines([first, second]);
+    expect(board.count(first.text)).toBe(2);
+    expect(board.count(first.text, first.id)).toBe(1);
+    const moved = { ...second, y: 2 };
+    expect(board.check(moved, second.id, undefined, true).ok).toBe(true);
+    expect(board.check(moved, undefined, undefined, true).reason).toBe("DUPLICATE_TEXT");
+    expect(board.check(moved, undefined, undefined, false).ok).toBe(true);
+    board.apply(moved);
+    expect(board.count(first.text)).toBe(2);
+    const edited = { ...moved, text: "疑是地上霜" };
+    board.apply(edited);
+    expect(board.count(first.text)).toBe(1);
+    expect(board.count(edited.text, first.id)).toBe(1);
+    board.apply({ ...edited, deleted: true });
+    expect(board.count(edited.text)).toBe(0);
+    board.apply(edited);
+    expect(board.count(edited.text)).toBe(1);
+    expect(board.check(edited, undefined, undefined, false).reason).toBe("DUPLICATE");
+  });
+});
 
 describe("normalizeText", () => {
   it("去掉标点与空白", () => {

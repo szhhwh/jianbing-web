@@ -1,15 +1,15 @@
 import { useEffect, useState } from "preact/hooks";
-import { sortBoards, type BoardInfo } from "../../shared/protocol";
+import { sortBoards, type BoardInfo, type BoardSettings } from "../../shared/protocol";
 import type { BoardSize } from "../../shared/rules";
 import { t } from "../../shared/i18n";
 import {
-  createGuestBoard, deleteGuestBoard, GUEST_BOARD_ID, GuestBoardMissing, listGuestBoards, renameGuestBoard,
+  createGuestBoard, deleteGuestBoard, GUEST_BOARD_ID, GuestBoardMissing, listGuestBoards, updateGuestBoard,
 } from "../room/guest-board";
 import { clearBoardCache } from "../room/store";
 import { openPage, openPanel, routes, useRoute } from "../router";
 import { BoardDetails } from "../ui/BoardDetails";
 import { BoardManagementActions, BoardManagementSheet } from "../ui/BoardManagementSheet";
-import { BoardNameForm } from "../ui/BoardNameForm";
+import { BoardSettingsForm } from "../ui/BoardSettingsForm";
 import { Icon } from "../ui/Icon";
 import { Sheet } from "../ui/Sheet";
 
@@ -40,9 +40,9 @@ export function LocalBoardsPanel() {
     };
   }, []);
 
-  async function create(name: string, size?: BoardSize) {
+  async function create(settings: BoardSettings, size?: BoardSize) {
     try {
-      const board = await createGuestBoard(name, size);
+      const board = await createGuestBoard(settings, size);
       setBoards((current) => current && sortBoards([...current, board]));
       replacePanelWithPage(routes.guestBoard(board.id));
     } catch {
@@ -50,13 +50,13 @@ export function LocalBoardsPanel() {
     }
   }
 
-  async function rename(id: string, name: string) {
+  async function update(id: string, changes: Partial<BoardSettings>) {
     try {
-      const renamed = await renameGuestBoard(id, name);
-      setBoards((current) => current && sortBoards(current.map((board) => board.id === id ? renamed : board)));
+      const updated = await updateGuestBoard(id, changes);
+      setBoards((current) => current && sortBoards(current.map((board) => board.id === id ? updated : board)));
     } catch (error) {
       if (error instanceof GuestBoardMissing) throw error;
-      throw new Error(t("boards.localRenameError"));
+      throw new Error(t("boards.localSettingsError"));
     }
   }
 
@@ -107,7 +107,7 @@ export function LocalBoardsPanel() {
       </div>
       {creating && (
         <Sheet title={t("boards.newLocalBoardTitle")} onClose={closePanel}>
-          <BoardNameForm onSave={create} onClose={closePanel} />
+          <BoardSettingsForm onSave={create} onClose={closePanel} />
         </Sheet>
       )}
       {selection && managed && (
@@ -115,7 +115,7 @@ export function LocalBoardsPanel() {
           key={managed.id}
           board={managed}
           action={selection.action}
-          onRename={(name) => rename(managed.id, name)}
+          onUpdate={(changes) => update(managed.id, changes)}
           onDelete={() => remove(managed.id)}
           onClose={closePanel}
         />

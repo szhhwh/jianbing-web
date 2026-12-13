@@ -7,6 +7,7 @@ import { t, zhCN } from "../../shared/i18n";
 import { api, ApiError, errMsg } from "../api";
 import { writeHomeMode } from "../home-mode";
 import { BoardSizeField, readBoardSize } from "../ui/BoardSizeField";
+import { DeduplicateField } from "../ui/BoardSettingsForm";
 import { openPage, openPanel, routes, showHome, useRoute } from "../router";
 import { Icon } from "../ui/Icon";
 import { Tabs } from "../ui/Tabs";
@@ -273,6 +274,7 @@ function RoomsPanel(props: { active: boolean; connection: ConnectionStatus; conn
 
 function CreateRoomSheet(props: { onClose: () => void; onCreated: (id: string) => void }) {
   const [name, setName] = useState("");
+  const [deduplicateLines, setDeduplicate] = useState(false);
   const [error, setError] = useState("");
   const [busy, setBusy] = useState(false);
   async function submit(e: Event) {
@@ -281,7 +283,7 @@ function CreateRoomSheet(props: { onClose: () => void; onCreated: (id: string) =
     setError("");
     try {
       const size = readBoardSize(e.currentTarget as HTMLFormElement);
-      const r = await api<{ room: { id: string } }>("/api/rooms", { body: { name, size } });
+      const r = await api<{ room: { id: string } }>("/api/rooms", { body: { name, size, deduplicateLines } });
       props.onCreated(r.room.id);
     } catch (err) {
       setError(errMsg(err));
@@ -305,6 +307,7 @@ function CreateRoomSheet(props: { onClose: () => void; onCreated: (id: string) =
           />
         </div>
         <BoardSizeField first />
+        <DeduplicateField value={deduplicateLines} onChange={setDeduplicate} />
         {error && <div class="error">{error}</div>}
         <div class="sheet-actions">
           <button type="button" class="btn" onClick={props.onClose} disabled={busy}>

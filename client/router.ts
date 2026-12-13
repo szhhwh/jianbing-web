@@ -11,7 +11,7 @@ type Route =
 
 type Panel =
   | { kind: "board-preview"; id: string; activeBoardId: string }
-  | { kind: "board-action"; id: string; action: "rename" | "delete" }
+  | { kind: "board-action"; id: string; action: "settings" | "delete" }
   | { kind: "account" | "account-username" | "account-password" | "account-recovery" | "new-room" | "new-local-board"
       | "local-manage" | "room-boards" | "room-manage" | "new-room-board" | "room-more" | "room-settings"
       | "room-delete" | "board-export" | "composer" };

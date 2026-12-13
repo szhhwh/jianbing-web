@@ -1,4 +1,4 @@
-import type { BoardInfo, Line } from "../../shared/protocol";
+import type { BoardInfo, BoardSettings, Line } from "../../shared/protocol";
 import { isBoardSize, MAX_BOARD_SIDE, type BoardSize } from "../../shared/rules";
 import { t } from "../../shared/i18n";
 
@@ -25,7 +25,7 @@ export class GuestBoardMissing extends Error {
 
 async function openBoard(): Promise<IDBDatabase> {
   return new Promise((resolve, reject) => {
-    const request = indexedDB.open("jianbing-guest", 3);
+    const request = indexedDB.open("jianbing-guest", 4);
     request.onupgradeneeded = (event) => {
       if (event.oldVersion === 0) request.result.createObjectStore(STORE);
       const transaction = request.transaction!;
@@ -40,6 +40,7 @@ async function openBoard(): Promise<IDBDatabase> {
           catalog.add({
             id: FIRST_LOCAL_BOARD_ID,
             name: t("protocol.firstBoardName"),
+            deduplicateLines: false,
             createdAt: event.oldVersion === 0 ? Date.now() : null,
             savedAt: null,
             lineCount: (oldBoard.result as GuestBoard | undefined)?.lines.length ?? 0,
@@ -50,12 +51,18 @@ async function openBoard(): Promise<IDBDatabase> {
         entries.onsuccess = () => {
           const cursor = entries.result;
           if (!cursor) return;
+          if (event.oldVersion === 3) {
+            cursor.update({ deduplicateLines: false, ...cursor.value });
+            cursor.continue();
+            return;
+          }
           const { id, name, createdAt } = cursor.value as LegacyBoardInfo;
           const oldBoard = boards.get(id);
           oldBoard.onsuccess = () => {
             cursor.update({
               id,
               name,
+              deduplicateLines: false,
               createdAt: createdAt || null,
               savedAt: null,
               lineCount: (oldBoard.result as GuestBoard | undefined)?.lines.length ?? 0,
@@ -86,11 +93,11 @@ export async function listGuestBoards(): Promise<BoardInfo[]> {
   }
 }
 
-export async function createGuestBoard(name: string, size?: BoardSize): Promise<BoardInfo> {
+export async function createGuestBoard(settings: BoardSettings, size?: BoardSize): Promise<BoardInfo> {
   if (size !== undefined && !isBoardSize(size)) throw new Error(t("boards.invalidSize", { max: MAX_BOARD_SIDE }));
   const createdAt = Date.now();
   const id = crypto.randomUUID?.() ?? `${createdAt.toString(36)}-${Math.random().toString(36).slice(2)}`;
-  const board: BoardInfo = { id, name, size, createdAt, lineCount: 0, savedAt: null };
+  const board: BoardInfo = { ...settings, id, size, createdAt, lineCount: 0, savedAt: null };
   const db = await openBoard();
   try {
     await new Promise<void>((resolve, reject) => {
@@ -106,21 +113,21 @@ export async function createGuestBoard(name: string, size?: BoardSize): Promise<
   }
 }
 
-export async function renameGuestBoard(id: string, name: string): Promise<BoardInfo> {
+export async function updateGuestBoard(id: string, changes: Partial<BoardSettings>): Promise<BoardInfo> {
   const db = await openBoard();
   try {
     return await new Promise<BoardInfo>((resolve, reject) => {
       const transaction = db.transaction(CATALOG, "readwrite");
       const catalog = transaction.objectStore(CATALOG);
-      let renamed: BoardInfo | undefined;
+      let updated: BoardInfo | undefined;
       const request = catalog.get(id);
       request.onsuccess = () => {
         const board = request.result as BoardInfo | undefined;
         if (!board) return;
-        renamed = { ...board, name };
-        catalog.put(renamed);
+        updated = { ...board, ...changes };
+        catalog.put(updated);
       };
-      transaction.oncomplete = () => renamed ? resolve(renamed) : reject(new GuestBoardMissing());
+      transaction.oncomplete = () => updated ? resolve(updated) : reject(new GuestBoardMissing());
       transaction.onabort = () => reject(transaction.error);
     });
   } finally {
@@ -157,7 +164,7 @@ export async function loadGuestBoard(id: string): Promise<(GuestBoard & BoardInf
   }
 }
 
-export async function saveGuestBoard(id: string, board: GuestBoard): Promise<void> {
+export async function saveGuestBoard(id: string, board: GuestBoard, deduplicateLines: boolean): Promise<void> {
   const db = await openBoard();
   try {
     await new Promise<void>((resolve, reject) => {
@@ -175,7 +182,7 @@ export async function saveGuestBoard(id: string, board: GuestBoard): Promise<voi
         }
         const current = store.get(id);
         current.onsuccess = () => {
-          if ((current.result?.seq ?? 0) !== board.seq - 1) {
+          if ((current.result?.seq ?? 0) !== board.seq - 1 || info.deduplicateLines !== deduplicateLines) {
             failure = new GuestBoardChanged();
             transaction.abort();
             return;

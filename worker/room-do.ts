@@ -2,14 +2,7 @@
 import { DurableObject } from "cloudflare:workers";
 import * as v from "valibot";
 import { t } from "../shared/i18n";
-import {
-  addToGrid,
-  buildGrid,
-  removeFromGrid,
-  type BoardSize,
-  type Grid,
-  type Orientation,
-} from "../shared/rules";
+import type { BoardSize, Orientation } from "../shared/rules";
 import {
   ClientMsgSchema,
   FIRST_ROOM_BOARD,
@@ -27,7 +20,7 @@ import {
   type RoomSummary,
   type ServerMsg,
 } from "../shared/protocol";
-import { evaluateLineOp, rejectLineOp } from "../shared/line-ops";
+import { BoardLines, evaluateLineOp, rejectLineOp } from "../shared/line-ops";
 import { randomId } from "./util";
 import { d1Limit, nextD1Day } from "./d1";
 import { readUsernames } from "./usernames";
@@ -50,13 +43,14 @@ type LineRow = {
   deleted: number;
 };
 
-type BoardDimensions = { width: number | null; height: number | null };
+type BoardOptions = { width: number | null; height: number | null; deduplicate: number };
 
-function boardSize({ width, height }: BoardDimensions): BoardSize | undefined {
-  return width === null || height === null ? undefined : { width, height };
+function boardOptions({ width, height, deduplicate }: BoardOptions) {
+  const size = width === null || height === null ? undefined : { width, height };
+  return { size, deduplicateLines: Boolean(deduplicate) };
 }
 
-const SCHEMA_VERSION = 4;
+const SCHEMA_VERSION = 5;
 const SYNC_DELAY_MS = 30_000;
 const INDEX_RETRY_MS = 5 * 60_000;
 const DAY = 86_400_000;
@@ -84,13 +78,12 @@ function rowToLine(r: LineRow): Line {
 
 export class RoomDO extends DurableObject<Env> {
   private sql: SqlStorage;
-  private lines = new Map<string, Line>();
-  private grid: Grid = new Map();
+  private content = new BoardLines();
   private room: RoomSettings | null = null;
   private members = new Map<string, Member>();
   private seq = 0;
   private activeBoardId: string = FIRST_ROOM_BOARD.id;
-  private activeSize?: BoardSize;
+  private activeOptions: Pick<BoardInfo, "size" | "deduplicateLines"> = { deduplicateLines: false };
   private boardLinesLoaded = false;
   private deletedAt: number | null = null;
   private purgeAt: number | null = null;
@@ -148,6 +141,9 @@ export class RoomDO extends DurableObject<Env> {
         this.sql.exec(`ALTER TABLE boards ADD COLUMN width INTEGER;
           ALTER TABLE boards ADD COLUMN height INTEGER;`);
       }
+      if (cur < 5) {
+        this.sql.exec(`ALTER TABLE boards ADD COLUMN deduplicate INTEGER NOT NULL DEFAULT 0`);
+      }
       this.setMeta("schema_version", SCHEMA_VERSION);
     });
   }
@@ -187,10 +183,9 @@ export class RoomDO extends DurableObject<Env> {
 
   private selectBoard(boardId: string) {
     this.activeBoardId = boardId;
-    this.activeSize = undefined;
+    this.activeOptions = { deduplicateLines: false };
     this.boardLinesLoaded = false;
-    this.lines.clear();
-    this.grid.clear();
+    this.content = new BoardLines();
   }
 
   private readLines(boardId: string) {
@@ -200,13 +195,12 @@ export class RoomDO extends DurableObject<Env> {
   private loadBoardLines() {
     // 房间列表唤醒对象时只读元数据，联机落子或发送棋盘快照时再加载诗句。
     if (this.boardLinesLoaded) return;
-    this.activeSize = boardSize(this.sql.exec<BoardDimensions>(
-      `SELECT width, height FROM boards WHERE id = ?`, this.activeBoardId,
+    this.activeOptions = boardOptions(this.sql.exec<BoardOptions>(
+      `SELECT width, height, deduplicate FROM boards WHERE id = ?`, this.activeBoardId,
     ).one());
     for (const r of this.readLines(this.activeBoardId)) {
-      this.lines.set(r.id, rowToLine(r));
+      this.content.apply(rowToLine(r));
     }
-    this.grid = buildGrid(this.lines.values());
     this.boardLinesLoaded = true;
   }
 
@@ -243,13 +237,13 @@ export class RoomDO extends DurableObject<Env> {
 
   // ---------------- 管理 RPC（由 Worker 调用） ----------------
 
-  async init(room: RoomSettings, owner: { userId: string; username: string }, size?: BoardSize): Promise<RoomResult> {
+  async init(room: RoomSettings, owner: { userId: string; username: string }, size?: BoardSize, deduplicateLines = false): Promise<RoomResult> {
     if (this.room) return { ok: true };
     const now = Date.now();
     this.ctx.storage.transactionSync(() => {
       this.setMeta("room", room);
-      this.sql.exec(`UPDATE boards SET created_at = ?, width = ?, height = ? WHERE id = ?`,
-        room.createdAt, size?.width ?? null, size?.height ?? null, FIRST_ROOM_BOARD.id);
+      this.sql.exec(`UPDATE boards SET created_at = ?, width = ?, height = ?, deduplicate = ? WHERE id = ?`,
+        room.createdAt, size?.width ?? null, size?.height ?? null, Number(deduplicateLines), FIRST_ROOM_BOARD.id);
       this.saveMember({ userId: owner.userId, username: owner.username, role: "owner", joinedAt: now });
     });
     this.load();
@@ -289,12 +283,14 @@ export class RoomDO extends DurableObject<Env> {
   }
 
   private boardState(): RoomBoards {
-    const boards = this.sql.exec<Omit<BoardInfo, "size"> & BoardDimensions>(`
-      SELECT b.id, b.name, b.width, b.height, b.created_at AS createdAt,
+    const boards = this.sql.exec<Omit<BoardInfo, "size" | "deduplicateLines"> & BoardOptions>(`
+      SELECT b.id, b.name, b.width, b.height, b.deduplicate, b.created_at AS createdAt,
         (SELECT count(*) FROM lines WHERE board_id = b.id AND deleted = 0) AS lineCount,
         (SELECT ts FROM ops WHERE board_id = b.id ORDER BY seq DESC LIMIT 1) AS savedAt
       FROM boards b ORDER BY b.rowid
-    `).toArray().map(({ width, height, ...board }) => ({ ...board, size: boardSize({ width, height }) }));
+    `).toArray().map(({ width, height, deduplicate, ...board }) => ({
+      ...board, ...boardOptions({ width, height, deduplicate }),
+    }));
     return { boards, activeBoardId: this.activeBoardId };
   }
 
@@ -378,30 +374,34 @@ export class RoomDO extends DurableObject<Env> {
     return null;
   }
 
-  async createBoard(userId: string, name: string, size?: BoardSize): Promise<RoomResult> {
+  async createBoard(userId: string, name: string, size?: BoardSize, deduplicateLines = false): Promise<RoomResult> {
     const err = this.requireOwner(userId);
     if (err) return err;
     if (this.sql.exec<{ count: number }>(`SELECT count(*) AS count FROM boards`).one().count >= LIMITS.maxBoardsPerRoom) {
       return { ok: false, error: t("worker.roomBoardsLimit"), status: 409 };
     }
-    this.insertBoard(name, size);
+    this.insertBoard(name, size, deduplicateLines);
     this.broadcast({ t: "boards", boardState: this.boardState() });
     await this.markDirty();
     return { ok: true };
   }
 
-  private insertBoard(name: string, size?: BoardSize): string {
+  private insertBoard(name: string, size?: BoardSize, deduplicateLines = false): string {
     const id = randomId(12);
-    this.sql.exec(`INSERT INTO boards (id, name, created_at, width, height) VALUES (?, ?, ?, ?, ?)`,
-      id, name, Date.now(), size?.width ?? null, size?.height ?? null);
+    this.sql.exec(`INSERT INTO boards (id, name, created_at, width, height, deduplicate) VALUES (?, ?, ?, ?, ?, ?)`,
+      id, name, Date.now(), size?.width ?? null, size?.height ?? null, Number(deduplicateLines));
     return id;
   }
 
-  async renameBoard(userId: string, boardId: string, name: string): Promise<RoomResult> {
+  async updateBoard(userId: string, boardId: string, name?: string, deduplicateLines?: boolean): Promise<RoomResult> {
     const err = this.requireOwner(userId);
     if (err) return err;
-    const renamed = this.sql.exec(`UPDATE boards SET name = ? WHERE id = ? RETURNING id`, name, boardId);
-    if (!renamed.toArray().length) return { ok: false, error: t("worker.boardNotFound"), status: 404 };
+    const updated = this.sql.exec<BoardOptions>(`UPDATE boards
+      SET name = COALESCE(?, name), deduplicate = COALESCE(?, deduplicate)
+      WHERE id = ? RETURNING width, height, deduplicate`,
+      name ?? null, deduplicateLines === undefined ? null : Number(deduplicateLines), boardId).toArray()[0];
+    if (!updated) return { ok: false, error: t("worker.boardNotFound"), status: 404 };
+    if (boardId === this.activeBoardId) this.activeOptions = boardOptions(updated);
     this.broadcast({ t: "boards", boardState: this.boardState() });
     return { ok: true };
   }
@@ -830,7 +830,7 @@ export class RoomDO extends DurableObject<Env> {
       t: "welcome",
       full: !incremental,
       seq: incremental ? lastSeq! : this.seq,
-      lines: incremental ? [] : [...this.lines.values()],
+      lines: incremental ? [] : [...this.content.lines.values()],
       room: this.room!,
       boardState: this.boardState(),
       members: [...this.members.values()],
@@ -887,9 +887,8 @@ export class RoomDO extends DurableObject<Env> {
     const result = this.room!.locked && member.role !== "owner" ? rejectLineOp("LOCKED")
       : !this.takeToken(member.userId) ? rejectLineOp("RATE_LIMIT")
       : evaluateLineOp(op, {
-        size: this.activeSize,
-        lines: this.lines,
-        grid: this.grid,
+        ...this.activeOptions,
+        content: this.content,
         findDeletedLine: (id) => this.findDeletedLine(id),
         canEdit: (line) => this.canEdit(member, line),
         newLineId: () => randomId(12),
@@ -920,14 +919,7 @@ export class RoomDO extends DurableObject<Env> {
     });
 
     // 持久化成功后再更新内存与广播
-    const prev = this.lines.get(line.id);
-    if (prev) removeFromGrid(this.grid, prev);
-    if (line.deleted) {
-      this.lines.delete(line.id);
-    } else {
-      this.lines.set(line.id, line);
-      addToGrid(this.grid, line);
-    }
+    this.content.apply(line);
     this.seq = seq;
 
     this.send(ws, { t: "ack", opId, seq, line });

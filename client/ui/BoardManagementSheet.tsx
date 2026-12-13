@@ -1,11 +1,11 @@
 import { useState } from "preact/hooks";
-import type { BoardInfo } from "../../shared/protocol";
+import type { BoardInfo, BoardSettings } from "../../shared/protocol";
 import { t } from "../../shared/i18n";
 import { errMsg } from "../api";
-import { BoardNameForm } from "./BoardNameForm";
+import { BoardSettingsForm } from "./BoardSettingsForm";
 import { Sheet } from "./Sheet";
 
-export type BoardManagementAction = "rename" | "delete";
+export type BoardManagementAction = "settings" | "delete";
 export type BoardManagementSelection = { id: string; action: BoardManagementAction };
 
 export function BoardManagementActions(props: {
@@ -17,10 +17,10 @@ export function BoardManagementActions(props: {
     <div class="board-management-actions">
       <button
         class="btn small"
-        aria-label={t("boards.renameBoardAria", { name })}
-        onClick={() => props.onSelect({ id, action: "rename" })}
+        aria-label={t("boards.settingsAria", { name })}
+        onClick={() => props.onSelect({ id, action: "settings" })}
       >
-        {t("common.rename")}
+        {t("common.settings")}
       </button>
       <button
         class="btn small danger"
@@ -36,7 +36,7 @@ export function BoardManagementActions(props: {
 export function BoardManagementSheet(props: {
   board: BoardInfo;
   action: BoardManagementAction;
-  onRename: (name: string) => Promise<void>;
+  onUpdate: (changes: Partial<BoardSettings>) => Promise<void>;
   onDelete: () => Promise<void>;
   afterDelete?: string;
   onClose: () => void;
@@ -58,9 +58,14 @@ export function BoardManagementSheet(props: {
     }
   }
 
-  if (props.action === "rename") return (
-    <Sheet title={t("boards.renameSheetTitle")} onClose={props.onClose}>
-      <BoardNameForm initialName={props.board.name} onSave={props.onRename} onClose={props.onClose} />
+  if (props.action !== "delete") return (
+    <Sheet title={t("boards.settingsTitle")} onClose={props.onClose}>
+      <BoardSettingsForm initial={props.board} onClose={props.onClose} onSave={async ({ name, deduplicateLines }) => {
+        const changes: Partial<BoardSettings> = {};
+        if (name !== props.board.name) changes.name = name;
+        if (deduplicateLines !== props.board.deduplicateLines) changes.deduplicateLines = deduplicateLines;
+        await props.onUpdate(changes);
+      }} />
     </Sheet>
   );
 

@@ -1,21 +1,16 @@
 // 房间客户端状态：与 RoomDO 同步、待定诗句、待确认操作队列、撤销/重做。
 import { t } from "../../shared/i18n";
 import {
-  addToGrid,
   axisOf,
-  buildGrid,
   charsOf,
-  checkPlacement,
   flipped,
   indexInLine,
-  removeFromGrid,
   reorient,
   rotateAround,
   rotated,
   step,
   type Axis,
   type BoardSize,
-  type Grid,
   type Orientation,
   type PlacementResult,
   REASON_TEXT,
@@ -25,7 +20,7 @@ import {
   FIRST_ROOM_BOARD,
   type BoardInfo, type Line, type Member, type Op, type Presence, type Role, type RoomBoards, type RoomSettings, type ServerMsg,
 } from "../../shared/protocol";
-import { evaluateLineOp } from "../../shared/line-ops";
+import { BoardLines, evaluateLineOp } from "../../shared/line-ops";
 import { api, ApiError } from "../api";
 import { haptic } from "../ui/motion";
 import { FIRST_LOCAL_BOARD_ID, GUEST_BOARD_ID, GuestBoardChanged, GuestBoardMissing, loadGuestBoard, saveGuestBoard } from "./guest-board";
@@ -110,8 +105,15 @@ export function clearBoardCache(roomId: string, boardId: string) {
 
 export class RoomStore {
   size?: BoardSize;
-  lines = new Map<string, Line>();
-  grid: Grid = new Map();
+  deduplicateLines = false;
+  private content = new BoardLines();
+  get lines() { return this.content.lines; }
+  get grid() { return this.content.grid; }
+
+  countText(text: string, excludeId?: string) {
+    return this.content.count(text, excludeId);
+  }
+
   seq: number | null = null;
   room: RoomSettings | null = null;
   members: Member[] = [];
@@ -155,7 +157,7 @@ export class RoomStore {
   private knownBoardIds = new Set<string>();
   boardDeleted = false;
 
-  onToast: (msg: string, kind?: "info" | "error") => void = () => {};
+  onToast: (msg: string, kind?: "info" | "error", action?: { label: string; run: () => void }) => void = () => {};
   onFirstSync: () => void = () => {};
   onBoards: (state: RoomBoards) => void = () => {};
 
@@ -167,8 +169,8 @@ export class RoomStore {
     const view = new RoomStore(this.roomId, board.id, true);
     view.size = board.size;
     view.me = this.me;
-    view.lines = new Map(lines.map((line) => [line.id, line]));
-    view.grid = buildGrid(lines);
+    view.deduplicateLines = board.deduplicateLines;
+    view.content = new BoardLines(lines);
     view.synced = true;
     return view;
   }
@@ -403,11 +405,11 @@ export class RoomStore {
       }
       this.guestBoardName = board.name;
       this.size = board.size;
+      this.deduplicateLines = board.deduplicateLines;
       const userId = GUEST_BOARD_ID;
       this.me = { userId, role: "owner" };
       this.members = [{ userId, username: t("store.guestUsername"), role: "owner", joinedAt: 0 }];
-      this.lines = new Map(board.lines.map((line) => [line.id, line]));
-      this.grid = buildGrid(this.lines.values());
+      this.content = new BoardLines(board.lines);
       this.seq = board.seq;
       this.selected = null;
       this.undoStack = [];
@@ -436,21 +438,16 @@ export class RoomStore {
   }
 
   private async submitGuest(sub: Submitting) {
-    const { op, opId, tag } = sub;
-    const retryHistory = () => {
-      if (tag.kind === "undo") this.undoStack.push(tag.entry);
-      if (tag.kind === "redo") this.redoStack.push(tag.entry);
-    };
+    const { op, opId } = sub;
     const reject = (message: string) => {
-      retryHistory();
       this.onReject(opId, message, "BAD_STATE");
       return false;
     };
 
     const result = evaluateLineOp(op, {
       size: this.size,
-      lines: this.lines,
-      grid: this.grid,
+      deduplicateLines: this.deduplicateLines,
+      content: this.content,
       findDeletedLine: (id) => this.guestDeleted.get(id),
       newLineId: () => opId,
       userId: GUEST_BOARD_ID,
@@ -460,7 +457,6 @@ export class RoomStore {
       const message = result.reason === "NOT_FOUND" || result.reason === "VERSION_STALE"
         ? t("store.lineModifiedReselect")
         : result.message;
-      retryHistory();
       this.onReject(opId, message, result.reason, result.conflicts);
       return false;
     }
@@ -470,7 +466,7 @@ export class RoomStore {
     const lines = [...this.lines.values()].filter((l) => l.id !== line.id);
     if (!line.deleted) lines.push(line);
     try {
-      await saveGuestBoard(this.boardId, { seq, lastOpId: opId, lines });
+      await saveGuestBoard(this.boardId, { seq, lastOpId: opId, lines }, this.deduplicateLines);
     } catch (error) {
       if (this.disposed) return false;
       if (error instanceof GuestBoardMissing) {
@@ -512,7 +508,9 @@ export class RoomStore {
   }
 
   private updateRoomBoards(state: RoomBoards) {
-    this.size = state.boards.find((board) => board.id === this.boardId)?.size;
+    const current = state.boards.find((board) => board.id === this.boardId);
+    this.size = current?.size;
+    this.deduplicateLines = current?.deduplicateLines ?? false;
     const ids = new Set(state.boards.map((board) => board.id));
     for (const id of this.knownBoardIds) {
       if (id !== this.boardId && !ids.has(id)) clearBoardCache(this.roomId, id);
@@ -525,13 +523,7 @@ export class RoomStore {
 
   private applyLine(line: Line, settle = false, by: string | null = null) {
     this.lastBoardEditAt = line.updatedAt;
-    const prev = this.lines.get(line.id);
-    if (prev) removeFromGrid(this.grid, prev);
-    if (line.deleted) this.lines.delete(line.id);
-    else {
-      this.lines.set(line.id, line);
-      addToGrid(this.grid, line);
-    }
+    const prev = this.content.apply(line);
     if (this.selected?.lineId === line.id) {
       if (line.deleted) this.selected = null;
     }
@@ -549,8 +541,7 @@ export class RoomStore {
       case "welcome": {
         this.updateRoomBoards(msg.boardState);
         if (msg.full) {
-          this.lines = new Map(msg.lines.map((l) => [l.id, l]));
-          this.grid = buildGrid(this.lines.values());
+          this.content = new BoardLines(msg.lines);
         }
         this.seq = msg.seq;
         this.room = msg.room;
@@ -607,6 +598,8 @@ export class RoomStore {
         break;
       case "boards":
         this.updateRoomBoards(msg.boardState);
+        this.recheck();
+        this.emit();
         break;
       case "members":
         this.members = msg.members;
@@ -649,7 +642,7 @@ export class RoomStore {
         const e = sub.tag.entry;
         const prev = [...this.redoStack].reverse().find((h) => h.lineId === e.lineId);
         if (prev && prev.before) prev.before = { ...prev.before, version: line.version };
-        this.undoStack.push({ ...e, after });
+        this.undoStack.push({ ...e, before: this.originalBefore(e), after });
       }
     }
     this.recheck();
@@ -677,7 +670,19 @@ export class RoomStore {
     this.shakeAt = performance.now();
     haptic("error");
     if (sub?.tag.kind === "undo" || sub?.tag.kind === "redo") {
-      this.onToast(t("store.cannotUndoRedo", { action: sub.tag.kind === "undo" ? t("store.undoAction") : t("store.redoAction"), message }), "error");
+      const { kind, entry } = sub.tag;
+      const stack = kind === "undo" ? this.undoStack : this.redoStack;
+      const duplicate = reason === "DUPLICATE_TEXT";
+      if (this.guest || duplicate) stack.push(entry);
+      const action = kind === "undo" ? t("store.undoAction") : t("store.redoAction");
+      this.onToast(t("store.cannotUndoRedo", { action, message }), "error", duplicate && stack.length > 1 ? {
+        label: t("store.skipHistory"),
+        run: () => {
+          if (this.disposed || stack.at(-1) !== entry) return;
+          stack.pop();
+          this.emit();
+        },
+      } : undefined);
     } else {
       this.onToast(message, "error");
     }
@@ -704,7 +709,7 @@ export class RoomStore {
   /** 重新计算待定块的冲突预览 */
   recheck() {
     const p = this.pending;
-    this.pendingCheck = p ? checkPlacement(p, this.grid, p.sourceId, this.size) : null;
+    this.pendingCheck = p ? this.content.check(p, p.sourceId, this.size, this.deduplicateLines) : null;
   }
 
   createPending(p: Omit<Pending, "status">) {
@@ -833,7 +838,7 @@ export class RoomStore {
       this.onToast(t("store.reconnectingWaitPlace"), "error");
       return;
     }
-    const check = checkPlacement(p, this.grid, p.sourceId, this.size);
+    const check = this.content.check(p, p.sourceId, this.size, this.deduplicateLines);
     if (!check.ok) {
       this.flash = { cells: check.conflicts, until: performance.now() + 1200 };
       this.shakeAt = performance.now();
@@ -949,13 +954,11 @@ export class RoomStore {
         op = { kind: "move", lineId: e.lineId, baseVersion: base.version, ...pos(e.after) };
         break;
     }
-    // 重做成功后需要恢复原始 before，用于再次撤销
-    const original = this.originalBefore(e);
     const opId = newOpId();
     void this.submit({
       opId,
       op,
-      tag: { kind: "redo", entry: { ...e, before: original } },
+      tag: { kind: "redo", entry: e },
       before: base,
       text: e.text,
     });

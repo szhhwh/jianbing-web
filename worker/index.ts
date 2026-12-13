@@ -430,6 +430,8 @@ app.post("/api/rooms", requireUser, async (c) => {
   if (!name) return c.json({ error: t("worker.roomNameLength", { max: LIMITS.roomNameMax }) }, 400);
   const size = body.size;
   if (size !== undefined && !isBoardSize(size)) return c.json({ error: t("boards.invalidSize", { max: MAX_BOARD_SIDE }) }, 400);
+  const { deduplicateLines } = body;
+  if (deduplicateLines !== undefined && typeof deduplicateLines !== "boolean") return c.json({ error: t("worker.invalidParams") }, 400);
   const candidates = await c.env.DB.prepare(`SELECT id FROM rooms WHERE owner_id = ?`)
     .bind(me.id)
     .all<{ id: string }>();
@@ -460,7 +462,7 @@ app.post("/api/rooms", requireUser, async (c) => {
     ).bind(room.id, me.id, now, now),
   ]);
   try {
-    await roomStub(c.env, room.id).init(room, { userId: me.id, username: me.username }, size);
+    await roomStub(c.env, room.id).init(room, { userId: me.id, username: me.username }, size, deduplicateLines);
   } catch (error) {
     try {
       await c.env.DB.prepare(`DELETE FROM rooms WHERE id = ?`).bind(room.id).run();
@@ -514,7 +516,9 @@ app.post("/api/rooms/:id/boards", requireUser, async (c) => {
   if (!name) return c.json({ error: t("worker.boardNameLength", { max: LIMITS.boardNameMax }) }, 400);
   const size = body.size;
   if (size !== undefined && !isBoardSize(size)) return c.json({ error: t("boards.invalidSize", { max: MAX_BOARD_SIDE }) }, 400);
-  const r = await roomStub(c.env, id).createBoard(c.get("user").id, name, size);
+  const { deduplicateLines } = body;
+  if (deduplicateLines !== undefined && typeof deduplicateLines !== "boolean") return c.json({ error: t("worker.invalidParams") }, 400);
+  const r = await roomStub(c.env, id).createBoard(c.get("user").id, name, size, deduplicateLines);
   if (!r.ok) return c.json({ error: r.error }, r.status as 403);
   return c.json({ ok: true }, 201);
 });
@@ -532,9 +536,13 @@ app.patch("/api/rooms/:id/boards/:boardId", requireUser, async (c) => {
   if (!ROOM_ID_RE.test(id)) return c.json({ error: t("worker.roomNotFound") }, 404);
   const body = await readJson(c);
   if ("size" in body) return c.json({ error: t("boards.sizeImmutable") }, 400);
-  const name = validName(str(body.name), LIMITS.boardNameMax);
-  if (!name) return c.json({ error: t("worker.boardNameLength", { max: LIMITS.boardNameMax }) }, 400);
-  const r = await roomStub(c.env, id).renameBoard(c.get("user").id, c.req.param("boardId") ?? "", name);
+  const { deduplicateLines } = body;
+  if (deduplicateLines !== undefined && typeof deduplicateLines !== "boolean") return c.json({ error: t("worker.invalidParams") }, 400);
+  const name = body.name === undefined ? undefined : validName(str(body.name), LIMITS.boardNameMax);
+  if (name === null || (name === undefined && deduplicateLines === undefined)) {
+    return c.json({ error: t("worker.boardNameLength", { max: LIMITS.boardNameMax }) }, 400);
+  }
+  const r = await roomStub(c.env, id).updateBoard(c.get("user").id, c.req.param("boardId") ?? "", name, deduplicateLines);
   if (!r.ok) return c.json({ error: r.error }, r.status as 403);
   return c.json({ ok: true });
 });

@@ -1,14 +1,58 @@
 import { t } from "./i18n";
 import { LIMITS, REJECT_TEXT, type Line, type Op, type RejectReason } from "./protocol";
-import { checkPlacement, normalizeText, REASON_TEXT, type BoardSize, type Conflict, type Grid, type LineReason } from "./rules";
+import {
+  addToGrid, checkPlacement, normalizeText, removeFromGrid, REASON_TEXT,
+  type BoardSize, type Conflict, type Grid, type LineGeom, type LineReason, type PlacementResult,
+} from "./rules";
 
 type Failure = { ok: false; reason: RejectReason; message: string; conflicts?: Conflict[] };
 type Result = { ok: true; line: Line } | Failure;
 
+export class BoardLines {
+  readonly lines = new Map<string, Line>();
+  readonly grid: Grid = new Map();
+  private counts = new Map<string, number>();
+
+  constructor(lines: Iterable<Line> = []) {
+    for (const line of lines) this.apply(line);
+  }
+
+  apply(line: Line) {
+    const prev = this.lines.get(line.id);
+    if (prev) {
+      removeFromGrid(this.grid, prev);
+      const remaining = this.count(prev.text) - 1;
+      if (remaining > 0) this.counts.set(prev.text, remaining);
+      else this.counts.delete(prev.text);
+    }
+    if (line.deleted) {
+      this.lines.delete(line.id);
+    } else {
+      this.lines.set(line.id, line);
+      addToGrid(this.grid, line);
+      this.counts.set(line.text, this.count(line.text) + 1);
+    }
+    return prev;
+  }
+
+  count(text: string, excludeId?: string) {
+    const count = this.counts.get(text) ?? 0;
+    return excludeId && this.lines.get(excludeId)?.text === text ? count - 1 : count;
+  }
+
+  check(line: Omit<LineGeom, "id">, sourceId: string | undefined, size: BoardSize | undefined, deduplicate: boolean): PlacementResult {
+    const result = checkPlacement(line, this.grid, sourceId, size);
+    if (deduplicate && (!sourceId || this.lines.get(sourceId)?.text !== line.text) && this.count(line.text)) {
+      return { ...result, ok: false, reason: "DUPLICATE_TEXT" };
+    }
+    return result;
+  }
+}
+
 type BoardState = {
   size?: BoardSize;
-  lines: ReadonlyMap<string, Line>;
-  grid: Grid;
+  deduplicateLines: boolean;
+  content: BoardLines;
   findDeletedLine: (id: string) => Line | undefined;
   canEdit?: (line: Line) => boolean;
   newLineId: () => string;
@@ -24,13 +68,14 @@ export function rejectLineOp(reason: RejectReason, detail?: string, conflicts?: 
 }
 
 export function evaluateLineOp(op: Op, board: BoardState): Result {
-  const { lines, grid, now } = board;
+  const { content, now } = board;
+  const { lines } = content;
   if (op.kind === "place") {
     const norm = normalizeText(op.text);
     if (!norm.ok) return rejectLineOp("INVALID_TEXT", norm.error);
     if (lines.size >= LIMITS.maxLinesPerBoard) return rejectLineOp("ROOM_FULL");
     const geom = { text: norm.text, o: op.o, x: op.x, y: op.y };
-    const check = checkPlacement(geom, grid, undefined, board.size);
+    const check = content.check(geom, undefined, board.size, board.deduplicateLines);
     if (!check.ok) return rejectLineOp(check.reason!, undefined, check.conflicts);
     return {
       ok: true,
@@ -62,6 +107,6 @@ export function evaluateLineOp(op: Op, board: BoardState): Result {
   } else if (lines.size >= LIMITS.maxLinesPerBoard) {
     return rejectLineOp("ROOM_FULL");
   }
-  const check = checkPlacement(line, grid, restoring ? undefined : line.id, board.size);
+  const check = content.check(line, restoring ? undefined : line.id, board.size, board.deduplicateLines);
   return check.ok ? { ok: true, line } : rejectLineOp(check.reason!, undefined, check.conflicts);
 }

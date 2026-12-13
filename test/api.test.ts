@@ -43,9 +43,9 @@ class Client {
   send(m: unknown) {
     this.ws.send(JSON.stringify(m));
   }
-  async next<T extends ServerMsg["t"]>(t: T, pred: (m: any) => boolean = () => true): Promise<Extract<ServerMsg, { t: T }>> {
+  async next<T extends ServerMsg["t"]>(t: T | T[], pred: (m: any) => boolean = () => true): Promise<Extract<ServerMsg, { t: T }>> {
     for (let i = 0; i < 100; i++) {
-      const idx = this.msgs.findIndex((m) => m.t === t && pred(m));
+      const idx = this.msgs.findIndex((m) => (Array.isArray(t) ? t.some((type) => type === m.t) : m.t === t) && pred(m));
       if (idx >= 0) return this.msgs.splice(idx, 1)[0] as any;
       await new Promise<void>((r) => {
         this.waiters.push(r);
@@ -457,6 +457,84 @@ describe("D1 配额耗尽", () => {
 });
 
 describe("房间与联机", () => {
+  it("房主可启停诗句去重，保留旧句并限制新增、改字和恢复", async () => {
+    const { owner, roomId, invite } = await setupRoom();
+    const member = await newUser();
+    const path = `/api/rooms/${roomId}`;
+    await api(`${path}/join`, { cookie: member.cookie, body: { code: invite } });
+    const socket = await connect(roomId, member.cookie);
+    expect((await socket.next("welcome")).boardState.boards[0].deduplicateLines).toBe(false);
+    const patch = (body: unknown, cookie = owner.cookie) =>
+      api(`${path}/boards/default`, { method: "PATCH", cookie, body });
+    const op = { kind: "place", text: "床前明月光", x: 0, y: 0, o: "h" };
+    socket.send({ t: "op", opId: "first", op });
+    const first = await socket.next("ack");
+    socket.send({ t: "op", opId: "second", op: { ...op, y: 1 } });
+    const second = (await socket.next("ack")).line;
+    expect((await patch({ deduplicateLines: true }, member.cookie)).status).toBe(403);
+    expect((await patch({ deduplicateLines: "false" })).status).toBe(400);
+    expect((await patch({ deduplicateLines: true })).status).toBe(200);
+    expect((await socket.next("boards")).boardState.boards[0]).toMatchObject({ deduplicateLines: true, lineCount: 2 });
+    socket.send({ t: "op", opId: "first", op });
+    expect(await socket.next("ack")).toEqual(first);
+    socket.send({ t: "op", opId: "more", op: { ...op, text: "床前 明月光。", x: 10, o: "vr" } });
+    expect((await socket.next("reject")).reason).toBe("DUPLICATE_TEXT");
+    const move = { kind: "move", lineId: second.id, baseVersion: 1, o: "v", x: 10, y: 1 };
+    socket.send({ t: "op", opId: "rotate", op: { ...move, text: op.text } });
+    expect((await socket.next("ack")).line.version).toBe(2);
+    socket.send({ t: "op", opId: "delete", op: { kind: "delete", lineId: second.id, baseVersion: 2 } });
+    await socket.next("ack");
+    const restore = { kind: "restore", lineId: second.id, baseVersion: 3 };
+    socket.send({ t: "op", opId: "restore", op: restore });
+    expect((await socket.next("reject")).reason).toBe("DUPLICATE_TEXT");
+    await evictDurableObject(env.ROOM.getByName(roomId), { webSockets: "close" });
+    const resumed = await connect(roomId, owner.cookie);
+    expect((await resumed.next("welcome")).lines).toEqual([first.line]);
+    resumed.send({ t: "op", opId: "different", op: { ...op, text: "明月光", y: 3 } });
+    const different = (await resumed.next("ack")).line;
+    resumed.send({ t: "op", opId: "edit", op: { ...move, lineId: different.id, text: op.text } });
+    expect((await resumed.next("reject")).reason).toBe("DUPLICATE_TEXT");
+    resumed.send({ t: "op", opId: "remove", op: { kind: "delete", lineId: first.line.id, baseVersion: 1 } });
+    await resumed.next("ack");
+    resumed.send({ t: "op", opId: "restore-again", op: restore });
+    await resumed.next("ack");
+    expect((await patch({ name: "自由盘", deduplicateLines: false })).status).toBe(200);
+    expect((await resumed.next("boards")).boardState.boards[0]).toMatchObject({ name: "自由盘", deduplicateLines: false });
+    resumed.send({ t: "op", opId: "allowed", op });
+    await resumed.next("ack");
+    resumed.ws.close();
+  });
+
+  it("诗句去重随诗盘保存，两个客户端同时提交只接受一次", async () => {
+    const { cookie } = await newUser();
+    const body = { name: "去重盘", deduplicateLines: true };
+    const roomId = (await api("/api/rooms", { cookie, body })).data.room.id;
+    const path = `/api/rooms/${roomId}/boards`;
+    await api(`${path}/default`, { method: "PATCH", cookie, body: { name: "首盘" } });
+    await evictDurableObject(env.ROOM.getByName(roomId), { webSockets: "close" });
+    const first = await connect(roomId, cookie);
+    const second = await connect(roomId, cookie);
+    expect((await first.next("welcome")).boardState.boards[0].deduplicateLines).toBe(true);
+    await second.next("welcome");
+    const op = { kind: "place", text: "白日依山尽", o: "h", x: 0, y: 0 };
+    first.send({ t: "op", opId: "one", op });
+    second.send({ t: "op", opId: "two", op: { ...op, y: 1 } });
+    const replies = await Promise.all([first, second].map((client) => client.next(["ack", "reject"])));
+    expect(replies).toEqual(expect.arrayContaining([expect.objectContaining({ t: "ack" }),
+      expect.objectContaining({ t: "reject", reason: "DUPLICATE_TEXT" })]));
+    await api(path, { cookie, body });
+    const other = (await first.next("boards")).boardState.boards[1];
+    expect(other.deduplicateLines).toBe(true);
+    await api(`${path}/${other.id}/activate`, { cookie, method: "POST" });
+    const active = await connect(roomId, cookie, null, other.id);
+    await active.next("welcome");
+    active.send({ t: "op", opId: "other", op });
+    await active.next("ack");
+    first.ws.close();
+    second.ws.close();
+    active.ws.close();
+  });
+
   it("成员查看非当前盘只读快照，房间与联机连接仍停留在当前盘", async () => {
     const { owner, roomId, invite } = await setupRoom();
     const member = await newUser();
@@ -550,7 +628,7 @@ describe("房间与联机", () => {
     const a = await connect(roomId, owner.cookie);
     const b = await connect(roomId, member.cookie);
     expect((await a.next("welcome")).boardState).toEqual({
-      boards: [{ ...FIRST_ROOM_BOARD, lineCount: 0, createdAt: expect.any(Number), savedAt: null }],
+      boards: [{ ...FIRST_ROOM_BOARD, deduplicateLines: false, lineCount: 0, createdAt: expect.any(Number), savedAt: null }],
       activeBoardId: FIRST_ROOM_BOARD.id,
     });
     await b.next("welcome");
@@ -649,7 +727,7 @@ describe("房间与联机", () => {
     const welcome = await upgraded.next("welcome");
     expect(welcome.boardState.activeBoardId).toBe(FIRST_ROOM_BOARD.id);
     expect(welcome.boardState.boards[0]).toEqual({
-      ...FIRST_ROOM_BOARD, lineCount: 1, createdAt: welcome.room.createdAt, savedAt: original.line.updatedAt,
+      ...FIRST_ROOM_BOARD, deduplicateLines: false, lineCount: 1, createdAt: welcome.room.createdAt, savedAt: original.line.updatedAt,
     });
     expect(welcome.lines).toEqual([original.line]);
     upgraded.send({ t: "op", opId: "legacy", op });
@@ -706,7 +784,7 @@ describe("房间与联机", () => {
     expect((await remove(second.id)).status).toBe(200);
     const replacement = (await secondClient.next("boards")).boardState;
     expect(replacement.boards).toEqual([{
-      id: replacement.activeBoardId, name: FIRST_ROOM_BOARD.name, lineCount: 0, createdAt: expect.any(Number), savedAt: null,
+      id: replacement.activeBoardId, name: FIRST_ROOM_BOARD.name, deduplicateLines: false, lineCount: 0, createdAt: expect.any(Number), savedAt: null,
     }]);
     expect([firstId, second.id, third.id]).not.toContain(replacement.activeBoardId);
     const stub = env.ROOM.getByName(roomId);

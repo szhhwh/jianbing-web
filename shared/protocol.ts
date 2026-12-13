@@ -35,9 +35,13 @@ export interface RoomSettings {
   createdAt: number;
 }
 
-export type BoardInfo = {
-  id: string;
+export type BoardSettings = {
   name: string;
+  deduplicateLines: boolean;
+};
+
+export type BoardInfo = BoardSettings & {
+  id: string;
   readonly size?: BoardSize;
   lineCount: number;
   createdAt: number | null;

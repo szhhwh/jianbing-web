@@ -39,7 +39,7 @@ export const MIN_LEN = 2;
 export const MAX_LEN = 20;
 
 export type ConflictReason = "CHAR" | "BOUNDS";
-export type LineReason = ConflictReason | "DUPLICATE" | "CONTAINED";
+export type LineReason = ConflictReason | "DUPLICATE" | "DUPLICATE_TEXT" | "CONTAINED";
 
 export interface Conflict {
   x: number;

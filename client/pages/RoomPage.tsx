@@ -189,7 +189,7 @@ function RoomView(props: {
 
   useEffect(() => {
     document.body.classList.add("room-mode");
-    session.onToast = (message, kind) => toast(message, kind);
+    session.onToast = toast;
     const unsub = session.subscribe(() => force(0));
     const unsubLine = session.onLine((event) => {
       if (!event.settle || event.prev) return;
@@ -355,12 +355,18 @@ function RoomView(props: {
     else store.clearSelection();
   }
 
+  const normalized = composerOpen ? normalizeText(text) : null;
+  const editingId = target?.kind === "edit" ? target.lineId : undefined;
+  const existingCount = normalized?.ok ? store.countText(normalized.text, editingId) : 0;
+  const duplicateBlocked = store.deduplicateLines && existingCount > 0;
+
   function generate() {
     if (!store.canPlace) {
       setInputErr(t("room.roomLocked"));
       return;
     }
-    const norm = normalizeText(text);
+    const norm = normalized;
+    if (!norm || duplicateBlocked) return;
     if (!norm.ok) {
       setInputErr(norm.error);
       haptic("error");
@@ -755,7 +761,11 @@ function RoomView(props: {
                 <button class="btn small ghost" onPointerDown={(e) => e.preventDefault()} onClick={closeComposer}>
                   {t("room.collapse")}
                 </button>
-                <button class="btn small primary" onPointerDown={(e) => e.preventDefault()} onClick={generate} disabled={!text.trim()}>
+                <span role="status" class={`composer-count${duplicateBlocked ? " blocked" : ""}`}>
+                  {duplicateBlocked ? reasonText("DUPLICATE_TEXT")
+                    : existingCount > 0 ? t("room.existingLines", { count: existingCount }) : ""}
+                </span>
+                <button class="btn small primary" onPointerDown={(e) => e.preventDefault()} onClick={generate} disabled={!text.trim() || duplicateBlocked}>
                   {target?.kind === "edit" ? t("room.previewEdit") : t("room.generateTiles")}
                 </button>
               </div>
