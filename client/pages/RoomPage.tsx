@@ -463,12 +463,17 @@ function RoomView(props: {
   const boardsOpen = !!props.online && status === "open" && panels.some((item) => item.kind === "room-boards")
     && (!preview || loadingPreview || panel?.kind === "room-boards");
   const backToList = () => showHome(store.guest ? "local" : "online", href);
+  const fitButton = (
+    <button class="icon-btn" aria-label={t("room.fitAll")} onClick={() => boardRef.current?.fitAll()}>
+      <Icon name="fit" />
+    </button>
+  );
 
   const roomView = (
     <div class="room" ref={roomRef} inert={connecting || storageFailed || (status === "open" && moreOpen) || !!visibleExport || !!settings || boardsOpen}>
       <div ref={boardViewportRef} class="board-surface" />
 
-      <div class="topbar" ref={topRef}>
+      <div class={store.guest ? "topbar" : "topbar online-topbar"} ref={topRef}>
         <button class="icon-btn" aria-label={t("common.back")} onClick={backToList}>
           <Icon name="back" />
         </button>
@@ -482,10 +487,12 @@ function RoomView(props: {
           </div>
         ) : (
           <div class="room-title">
-            <div class="t">{room?.name ?? "　"}</div>
-            <div class="s">
+            <div class="room-heading">
+              <span class="t" title={room?.name}>{room?.name ?? "　"}</span>
+              <span class="room-divider" aria-hidden="true">/</span>
               <button
                 class="board-switch"
+                title={boardName}
                 aria-haspopup="dialog"
                 aria-label={boardName ? t("room.switchBoardAria", { name: boardName }) : t("boards.roomBoardsTitle")}
                 onClick={() => {
@@ -496,58 +503,52 @@ function RoomView(props: {
                 <span class="board-name">{boardName}</span>
                 <Icon name="chevronDown" size="xs" class="board-name-caret" />
               </button>
-              <span class="room-stats">
-                {status === "open" ? (
-                  <>
-                    {!preview && <>
-                      <span class="stat">
-                        {t("room.onlineLabel")}
-                        <span key={`on-${onlineCount}`} class="bump">
-                          {onlineCount}
-                        </span>
-                        {t("room.onlineMembersSuffix")}
-                      </span>
-                      <span class="stat-sep">·</span>
-                    </>}
-                    <span class="stat">
-                      <span key={`n-${store.lines.size}`} class="bump">
-                        {store.lines.size}
-                      </span>
-                      {t("room.onlineLinesSuffix")}
+            </div>
+            <div class="s room-stats">
+              {status === "open" ? (
+                <>
+                  {preview || room?.locked ? (
+                    <span class="stat-lock">
+                      <Icon name="lock" size="xs" />
+                      {preview ? t("boards.readOnly") : t("room.lockedBadge")}
                     </span>
-                  </>
-                ) : (
-                  <span class="stat">{t("room.connectingStatus")}</span>
-                )}
-                {room?.locked && !preview && (
-                  <span class="stat stat-lock">
-                    <Icon name="lock" size="xs" />
-                    {t("room.lockedBadge")}
+                  ) : (
+                    <span>
+                      <span key={`on-${onlineCount}`} class="bump">{onlineCount}</span>
+                      {t("room.onlineMembersSuffix")}
+                    </span>
+                  )}
+                  <span>·</span>
+                  <span>
+                    <span key={`n-${store.lines.size}`} class="bump">{store.lines.size}</span>
+                    {t("room.onlineLinesSuffix")}
                   </span>
-                )}
-              </span>
+                </>
+              ) : t("room.connectingStatus")}
             </div>
           </div>
         )}
-        <button
-          class="icon-btn spin-ccw"
-          aria-label={t("room.undo")}
-          disabled={!store.undoStack.length || !store.connected || store.busy}
-          onClick={() => store.undo()}
-        >
-          <Icon name="undo" />
-        </button>
-        <button
-          class="icon-btn spin-cw"
-          aria-label={t("room.redo")}
-          disabled={!store.redoStack.length || !store.connected || store.busy}
-          onClick={() => store.redo()}
-        >
-          <Icon name="redo" />
-        </button>
-        <button class="icon-btn" aria-label={t("room.fitAll")} onClick={() => boardRef.current?.fitAll()}>
-          <Icon name="fit" />
-        </button>
+        {(store.guest || store.canPlace) && (
+          <>
+            <button
+              class="icon-btn spin-ccw"
+              aria-label={t("room.undo")}
+              disabled={!store.undoStack.length || !store.connected || store.busy}
+              onClick={() => store.undo()}
+            >
+              <Icon name="undo" />
+            </button>
+            <button
+              class="icon-btn spin-cw"
+              aria-label={t("room.redo")}
+              disabled={!store.redoStack.length || !store.connected || store.busy}
+              onClick={() => store.redo()}
+            >
+              <Icon name="redo" />
+            </button>
+          </>
+        )}
+        {store.guest && fitButton}
         <button class="icon-btn" aria-label={t("room.more")} aria-haspopup="dialog" onClick={() => {
           if (composerOpen) replacePanel({ kind: "room-more" });
           else openPanel({ kind: "room-more" });
@@ -563,7 +564,8 @@ function RoomView(props: {
         </div>
       )}
 
-      <div class="zoom-ctrl">
+      <div class="zoom-ctrl" hidden={!store.guest && composerOpen}>
+        {!store.guest && fitButton}
         <button aria-label={t("room.zoomIn")} onClick={() => boardRef.current?.zoomBy(1.35, undefined, undefined, true)}>
           <Icon name="plus" />
         </button>

@@ -899,23 +899,38 @@ a {
   gap: 3px 6px;
   white-space: nowrap;
 }
-/* 诗盘切换：顶栏里只有这一颗胶囊会打开房间诗盘列表 */
+.online-topbar {
+  min-height: calc(56px + var(--safe-t));
+  padding-block: var(--safe-t) 0;
+  gap: 0;
+}
+.room-heading {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+}
+.room-heading .t {
+  flex: none;
+  max-width: 44%;
+  font-size: 15px;
+  font-weight: 500;
+  color: var(--ink-2);
+}
+.room-divider {
+  font-size: 13px;
+  color: var(--muted);
+}
 .board-switch {
-  position: relative;
-  flex: 0 1 auto;
   min-width: 0;
   display: inline-flex;
   align-items: center;
-  gap: 1px;
+  gap: 3px;
   min-height: 32px;
-  padding: 4px 8px 4px 9px;
-  border: 1px solid rgba(93, 84, 75, 0.24);
-  border-radius: 999px;
-  background: rgba(255, 253, 248, 0.9);
-  color: var(--ink-2);
-  font-size: 12px;
-  font-weight: 650;
-  line-height: 1.35;
+  padding: 0;
+  border: none;
+  border-radius: 6px;
+  background: transparent;
+  font: 600 17px/1.35 var(--kai);
   white-space: nowrap;
   touch-action: manipulation;
   transition:
@@ -939,33 +954,32 @@ a {
   height: 14px;
   color: var(--ink-2);
 }
-.room-stats {
-  flex: 0 1 auto;
-  min-width: 0;
-  display: inline-flex;
-  flex-wrap: wrap;
-  align-items: center;
-  gap: 2px 3px;
-  white-space: nowrap;
+.room-title .room-stats {
+  flex-wrap: nowrap;
+  gap: 5px;
+  color: #776d62;
+  line-height: 17px;
+  font-variant-numeric: tabular-nums;
 }
 .stat-lock {
   display: inline-flex;
   align-items: center;
   gap: 2px;
-  color: var(--ink-2);
+  color: var(--accent-2);
 }
 .stat-lock .icon {
   width: 12px;
   height: 12px;
 }
-/* 窄屏收紧状态文字，保证「在线 N 人 · N 句」完整显示 */
 @media (max-width: 350px) {
-  .room-stats {
-    gap: 2px;
-    font-size: 11px;
+  .room-heading {
+    gap: 4px;
   }
-  .room-stats .bump {
-    margin: 0 1px;
+  .room-heading .t {
+    font-size: 14px;
+  }
+  .board-switch {
+    font-size: 16px;
   }
 }
 .dot {
@@ -987,6 +1001,9 @@ a {
   flex-direction: column;
   gap: 6px;
   z-index: 5;
+}
+.zoom-ctrl[hidden] {
+  display: none;
 }
 .zoom-ctrl button {
   width: var(--tap);
@@ -1499,7 +1516,7 @@ a {
 }
 .bump {
   display: inline-block;
-  margin: 0 2px;
+  margin-right: 2px;
   animation: bump 0.4s cubic-bezier(0.3, 1.8, 0.5, 1);
 }
 @keyframes bump {

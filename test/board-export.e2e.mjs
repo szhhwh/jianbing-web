@@ -131,6 +131,7 @@ async function guestExport(session) {
   await browser(session, "fill", "#board-name", "离线诗会");
   await click(session, "创建");
   await waitCount(session, 0);
+  assert.equal(await browser(session, "get", "count", '.topbar [aria-label="全览"]'), "1");
   await click(session, "更多");
   assert.equal(await evaluate(session, `Array.from(document.querySelectorAll(".sheet button"))
     .find(button => button.textContent.trim() === "导出盘面")?.disabled`), true);
@@ -191,6 +192,31 @@ async function onlineExport(owner, member) {
   await click(member, "加入房间");
   await waitCount(owner, 0);
   await waitCount(member, 0);
+  for (const width of [320, 375, 430]) {
+    await browser(member, "set", "viewport", String(width), "740");
+    assert.equal(await evaluate(member, `document.querySelector(".topbar").offsetHeight`), 56, `Top bar at ${width}px`);
+    assert.equal(await evaluate(member, `(() => {
+      const bounds = selector => document.querySelector(selector).getBoundingClientRect();
+      const room = bounds(".room-title .t");
+      const board = bounds(".board-switch");
+      const stats = bounds(".room-stats");
+      return room.right <= board.left && room.top < board.bottom && board.top < room.bottom
+        && board.bottom <= stats.top && board.right <= bounds(".spin-ccw").left
+        && document.querySelector(".room-stats").scrollWidth <= document.querySelector(".room-stats").clientWidth;
+    })()`), true, `Room and board should share a row above the stats at ${width}px`);
+  }
+  assert.equal(await browser(member, "get", "count", '.zoom-ctrl [aria-label="全览"]'), "1");
+  await click(member, "写一句诗");
+  assert.equal(await browser(member, "is", "visible", ".zoom-ctrl"), "false");
+  await click(member, "收起");
+  await waitFor(member, 'document.querySelector(".zoom-ctrl")?.offsetHeight > 0');
+  await browser(member, "set", "viewport", "390", "844");
+  await fixtureApi(owner, room, { locked: true }, "PATCH");
+  await waitFor(member, 'document.querySelector(".room-stats")?.textContent.includes("已锁定")');
+  assert.equal(await browser(member, "get", "count", ".spin-ccw,.spin-cw"), "0");
+  assert.equal(await browser(owner, "get", "count", ".spin-ccw,.spin-cw"), "2");
+  await fixtureApi(owner, room, { locked: false }, "PATCH");
+  await waitFor(member, 'document.querySelector(".spin-ccw")');
   await place(owner, room, [
     { text: "春江潮水连海平", o: "h", x: -17, y: -2 },
     { text: "海上明月共潮生", o: "v", x: -12, y: -2 },
@@ -241,7 +267,6 @@ async function onlineExport(owner, member) {
   await fixtureApi(owner, `${room}/boards/${next.id}/activate`, undefined, "POST");
   await waitCount(owner, 0);
   await waitCount(member, 0);
-  // 顶栏里只有诗盘胶囊会打开房间诗盘列表：点房间名和状态文字的上下边缘都不会。
   for (const [selector, edge] of [[".room-title .t", "bottom"], [".room-stats", "top"], [".room-stats", "bottom"]]) {
     await tapEdge(member, selector, edge);
     assert.equal(await browser(member, "get", "count", ".backdrop"), "0", `Tapping ${selector} ${edge} edge opened the boards sheet`);
@@ -249,8 +274,9 @@ async function onlineExport(owner, member) {
   await browser(member, "click", ".board-switch");
   await click(member, "查看江月小集");
   await waitFor(member, 'document.querySelector(".preview-bar")');
+  assert.match(await browser(member, "get", "text", ".room-stats"), /仅查看/);
   assert.equal(await browser(member, "get", "text", ".room-title .bump"), "6");
-  assert.equal(await evaluate(member, `document.querySelectorAll(".composer input,button.composer-pill,.pending-bar,.spin-ccw:enabled,.spin-cw:enabled").length`), 0);
+  assert.equal(await evaluate(member, `document.querySelectorAll(".composer input,button.composer-pill,.pending-bar,.spin-ccw,.spin-cw").length`), 0);
   assert.equal((await fixtureApi(member, room)).boardState.activeBoardId, next.id);
   await openExport(member);
   assert.equal(await browser(member, "get", "value", "#board-export-title"), "江月小集");
@@ -296,7 +322,7 @@ async function onlineExport(owner, member) {
   await browser(member, "click", ".room-list .room-card");
   await waitFor(member, 'document.querySelector("button.composer-pill")');
   await backFromPreview();
-  assert.match(await browser(member, "get", "text", ".tabs .active"), /我加入的/);
+  assert.match(await browser(member, "get", "text", '.tabs [aria-selected="true"]'), /我加入的/);
   assert.doesNotMatch(await browser(owner, "errors"), /\S/);
   assert.doesNotMatch(await browser(member, "errors"), /\S/);
 }
