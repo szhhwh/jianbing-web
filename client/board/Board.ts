@@ -185,14 +185,16 @@ export class Board {
     if (changed) this.renderer.locate(line, duration);
   }
 
-  clearLocation() {
+  clearLocation(mode: "restore" | "keep" = "restore") {
     if (!this.previousCam) return;
+    // 切换到下一处途中直接回盘时，落在目标诗句上。
+    this.cam = mode === "keep" ? this.camAnim?.to ?? this.cam : this.previousCam;
     this.stopCamMotion();
     this.viewport.removeAttribute("data-locating");
-    this.cam = this.previousCam;
     this.previousCam = undefined;
     this.locatedId = undefined;
-    this.requestRender();
+    if (mode === "keep") this.camChanged();
+    else this.requestRender();
   }
 
   animateCam(to: Cam, dur = CAMERA_ANIMATION_MS, zoomFocus: { x: number; y: number } | null = null) {

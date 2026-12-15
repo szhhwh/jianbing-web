@@ -126,6 +126,10 @@ export function useRoute() {
     closePanels: () => {
       if (snapshot === current && panels.length) pop(panels.length);
     },
+    closePanelsFrom: (kind: Panel["kind"]) => {
+      const index = panels.findLastIndex(item => item.kind === kind);
+      if (snapshot === current && index >= 0) pop(panels.length - index);
+    },
     replacePanelWithPage: (href: string) => {
       if (snapshot !== current || afterPop || panels.length !== 1) return;
       write("replaceState", href, { parents: [...current.entry.parents, current.href], panels: [] });

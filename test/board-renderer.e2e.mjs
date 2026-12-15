@@ -67,7 +67,7 @@ async function withPoemBoard(check, { device, fixture, size } = {}) {
     await click("新建诗盘");
     await browser("fill", "#board-name", "盘面渲染回归");
     if (size) {
-      await click("固定大小");
+      await browser("find", "role", "tab", "click", "--name", "固定大小", "--exact");
       await browser("fill", "#board-width", String(size.width));
       await browser("fill", "#board-height", String(size.height));
     }
@@ -119,6 +119,7 @@ test("统计沿用页面、诗句和操作条动效，定位返回保留查询�
     await browser("wait", ".stats-locator");
     await browser("wait", "--fn", 'document.querySelector(".stats-locator").getAnimations().length === 0');
     assert.ok(await evaluate(() => window.motionLog.includes("bar-pop")));
+    assert.equal(await browser("get", "count", ".stats-next"), "0");
     await browser("back");
     await browser("wait", "--fn", '!document.querySelector(".stats-location")');
     assert.equal(await browser("get", "value", ".stats-search input"), query);
@@ -147,7 +148,7 @@ test("统计沿用页面、诗句和操作条动效，定位返回保留查询�
   });
 });
 
-test("统计切换重复句时平移镜头，返回时等统计页盖住盘面再恢复工具栏", async () => {
+test("统计切换重复句时平移镜头，返回统计恢复原视角，直接回盘保留定位", async () => {
   await withPoemBoard(async ({ browser, click, evaluate }) => {
     await click("更多");
     await browser("wait", "--fn", 'document.querySelector(".sheet")?.getAnimations().length === 0');
@@ -165,7 +166,7 @@ test("统计切换重复句时平移镜头，返回时等统计页盖住盘面�
       probe.height = 1;
       const context = probe.getContext("2d", { willReadFrequently: true });
       const samples = new Set();
-      document.querySelector(".stats-locator .btn").click();
+      document.querySelector(".stats-locator .stats-next").click();
       const start = performance.now();
       while (performance.now() - start < 600) {
         await new Promise(resolve => requestAnimationFrame(resolve));
@@ -182,7 +183,7 @@ test("统计切换重复句时平移镜头，返回时等统计页盖住盘面�
       const page = document.querySelector(".stats-page");
       const toolbar = document.querySelector(".topbar");
       const frames = [];
-      document.querySelector(".stats-locator .primary").click();
+      document.querySelector(".stats-locator .stats-return-stats").click();
       const start = performance.now();
       while (performance.now() - start < 600) {
         await new Promise(resolve => requestAnimationFrame(resolve));
@@ -196,6 +197,25 @@ test("统计切换重复句时平移镜头，返回时等统计页盖住盘面�
     assert.ok(await evaluate(() => getComputedStyle(document.querySelector(".topbar")).visibility === "visible"));
     assert.doesNotMatch(await evaluate(() => document.querySelector(".stats-page").textContent), /点按定位|点诗句回到盘面/);
     assert.equal(await evaluate(() => document.querySelector(".stats-scene button, .stats-scene svg")), null);
+    assert.equal(await browser("get", "text", '.stats-filters [aria-pressed="true"]'), "重复");
+    const cameraKey = await evaluate(() => `jb:cam:local:guest:${location.pathname.split("/").at(-1)}`);
+    const camera = () => evaluate(key => JSON.parse(localStorage.getItem(key)), cameraKey);
+    assert.deepEqual(await camera(), { x: 16 * 44, y: 8.5 * 44, z: 1 });
+
+    await browser("click", ".stats-line");
+    await browser("wait", "--fn", 'document.querySelector(".stats-locator")?.getAnimations().length === 0');
+    const offset = await evaluate(async () => {
+      const space = document.querySelector(".stats-space").getBoundingClientRect();
+      document.querySelector(".stats-next").click();
+      await new Promise(resolve => requestAnimationFrame(resolve));
+      document.querySelector(".stats-locator .primary").click();
+      return innerHeight / 2 - space.top - space.height / 2;
+    });
+    await browser("wait", "--fn", '!document.querySelector(".stats-page, .stats-location, .room[inert], .board-surface[data-locating]")');
+    assert.deepEqual(await evaluate(() => history.state.jianbing.panels), []);
+    await browser("wait", "--fn", `JSON.parse(localStorage.getItem("${cameraKey}")).x === 3 * 44`);
+    // denseBoard 第二处“江月”占 (2, 0) 和 (3, 0)，快速回盘也应停在这两格之间。
+    assert.deepEqual(await camera(), { x: 3 * 44, y: 0.5 * 44 + offset, z: 1 });
   }, { fixture: denseBoard });
 });
 
@@ -213,17 +233,22 @@ test("固定盘重载后保留尺寸，整行落子成功，旋转越界无法�
       }
     });
     await tapLine();
+    await browser("wait", ".sel-bar");
     await click("改竖排");
+    await browser("wait", ".pending-bar .bad");
     await click("超出盘面范围");
     await browser("wait", ".pending-bar .bad");
     await click("取消");
     await tapLine();
+    await browser("wait", ".sel-bar");
     assert.equal(await browser("get", "text", ".sel-head b"), "春江潮水连海平");
   }, { size: { width: 7, height: 3 } });
 });
 
 async function checkGlyphs(label, invalidate) {
-  await withPoemBoard(async ({ evaluate, boardPixels }) => {
+  await withPoemBoard(async ({ browser, evaluate, boardPixels }) => {
+    // 等首次全览完成并保存视角，避免在缩放途中采样字形。
+    await browser("wait", "--fn", `localStorage.getItem("jb:cam:local:guest:" + location.pathname.split("/").at(-1)) !== null`);
     const before = (await boardPixels()).ink;
     assert.ok(before > 100, `Expected the confirmed line to be visible, got ${before} ink pixels`);
     await evaluate(invalidate);

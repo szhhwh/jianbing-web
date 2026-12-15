@@ -21,8 +21,7 @@
 .stats-title,
 .stats-meta,
 .stats-filters,
-.stats-person,
-.stats-locator {
+.stats-person {
   display: flex;
   align-items: center;
   gap: 8px;
@@ -281,7 +280,7 @@
   padding: 12px;
 }
 .stats-line-body,
-.stats-locator > div {
+.stats-locator-info {
   flex: 1;
   min-width: 0;
   overflow-wrap: anywhere;
@@ -329,10 +328,33 @@
   flex: 1;
 }
 .stats-locator.card {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr) auto;
+  align-items: center;
+  gap: 12px 8px;
   width: min(100%, 580px);
   margin: 0 auto;
   padding: 12px;
   transform-origin: bottom;
+}
+.stats-place {
+  white-space: nowrap;
+  font-variant-numeric: tabular-nums;
+}
+.stats-locator .stats-next {
+  padding-right: 0;
+  gap: 2px;
+  color: var(--accent);
+}
+.stats-locator-actions {
+  grid-column: 1 / -1;
+  display: grid;
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+  gap: 8px;
+}
+.stats-locator-actions .btn {
+  padding-inline: 6px;
+  font-size: 15px;
 }
 @media (min-width: 680px) {
   .stats-columns {
@@ -378,13 +400,11 @@
   }
 }
 @media (max-width: 360px) {
-  .stats-filters .btn.small,
-  .stats-locator .btn.small {
+  .stats-filters .btn.small {
     padding-inline: 7px;
     font-size: 13px;
   }
-  .stats-filters,
-  .stats-locator {
+  .stats-filters {
     gap: 4px;
   }
 }

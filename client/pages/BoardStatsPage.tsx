@@ -115,12 +115,13 @@ function Overview({ stats, store, self, nameOf, show, close }: {
 }
 
 function Locator({ boardRef, lineId, group, nameOf }: { boardRef: BoardRef; lineId: string; group: Placement[]; nameOf?: NameOf }) {
-  const { panel, closePanel } = useRoute();
+  const { panel, closePanel, closePanelsFrom } = useRoute();
   const area = useRef<HTMLDivElement>(null);
+  const keepLocation = useRef(false);
   const active = panel?.kind === "board-locate";
   const index = group.findIndex(item => item.line.id === lineId);
   const line = group[index]?.line;
-  useLayoutEffect(() => () => boardRef.current?.clearLocation(), [boardRef]);
+  useLayoutEffect(() => () => boardRef.current?.clearLocation(keepLocation.current ? "keep" : "restore"), [boardRef]);
   useLayoutEffect(() => {
     if (!active) return;
     if (!line) {
@@ -128,7 +129,9 @@ function Locator({ boardRef, lineId, group, nameOf }: { boardRef: BoardRef; line
       return;
     }
     const space = area.current!;
-    const observer = new ResizeObserver(() => boardRef.current?.locateLine(line, space.getBoundingClientRect()));
+    const locate = () => boardRef.current?.locateLine(line, space.getBoundingClientRect());
+    locate();
+    const observer = new ResizeObserver(locate);
     observer.observe(space);
     return () => observer.disconnect();
   }, [line, boardRef, active]);
@@ -138,21 +141,32 @@ function Locator({ boardRef, lineId, group, nameOf }: { boardRef: BoardRef; line
       <button class="icon-btn" aria-label={labels.return} onClick={closePanel}><Icon name="back" /></button>
       <div class="stats-space" ref={area} />
       <div class="card bar-enter stats-locator">
-        <div aria-live="polite">
+        <div class="stats-locator-info" aria-live="polite">
           <span class="poem-text">{line.text}</span>
           <div class="hint row-enter" key={line.id}>
             {nameOf && `${nameOf(line.authorId)} · `}{ORIENT_LABEL[line.o]}
-            {group.length > 1 && ` · ${t("stats.place", { index: index + 1, count: group.length })}`}
+            {group.length > 1 && <span class="stats-place"> · {t("stats.place", { index: index + 1, count: group.length })}</span>}
           </div>
         </div>
         {group.length > 1 && (
-          <button class="btn small" onClick={() => {
+          <button class="btn-text stats-next" onClick={() => {
             if (!active) return;
             haptic("tick");
             replacePanel({ ...panel, lineId: group[(index + 1) % group.length].line.id });
-          }}>{labels.next}</button>
+          }}>{labels.next}<Icon name="chevronRight" size="xs" /></button>
         )}
-        <button class="btn small primary" onClick={closePanel}>{labels.return}</button>
+        <div class="stats-locator-actions">
+          <button class="btn stats-return-stats" onClick={closePanel}>
+            <Icon name="chart" size="sm" />{labels.return}
+          </button>
+          <button class="btn primary" onClick={() => {
+            haptic("light");
+            keepLocation.current = true;
+            closePanelsFrom("board-stats");
+          }}>
+            <Icon name="pin" size="sm" />{labels.back}
+          </button>
+        </div>
       </div>
     </div>
   );
